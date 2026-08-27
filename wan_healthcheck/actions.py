@@ -68,9 +68,7 @@ class Actions:
         s = self._settings
         for burst in range(DEPRECATION_BURSTS):
             for interface in s.ra_interfaces:
-                prefixes = prefixes_for_interface(
-                    interface, within=s.deprecate_within
-                )
+                prefixes = prefixes_for_interface(interface, within=s.deprecate_within)
                 packet = build_router_advert(prefixes)
                 for source in link_locals_for_interface(interface):
                     try:
