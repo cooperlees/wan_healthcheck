@@ -45,6 +45,25 @@ python3 -m venv /tmp/whc && /tmp/whc/bin/pip install -e '.[dev]'
 All three run in CI and all must pass. `mypy --strict` is the real guard —
 it has repeatedly caught call sites that batch edits missed.
 
+**Enable the pre-push hook once per clone** so this cannot be forgotten:
+
+```bash
+git config core.hooksPath hooks
+```
+
+`hooks/pre-push` runs the same three commands and refuses the push on failure.
+It also refuses — rather than skipping — when the tools are not installed, on
+the grounds that a hook which passes without checking is worse than no hook.
+If they are not on `PATH`, point it at a venv: `WHC_VENV=/tmp/whc git push`.
+Added 2026-08-27 after a push landed a black-formatting failure in CI: the
+checks above were documented here and simply not read.
+
+There is a fourth CI job not covered by the three commands — a clean
+`WAN_HEALTHCHECK_MYPYC=1 pip install .` compiled build, which catches a runtime
+dependency missing from `[build-system] requires`. The matrix also runs
+py3.12 **and** py3.13. Neither is in the hook (both are slow); if you touch
+dependencies or add a stdlib import, run the mypyc job by hand.
+
 The tests are plain `unittest`, so `python -m unittest discover -s tests -t .`
 works too; pytest is just a nicer runner. `pytest-xdist` is a dev dependency
 but **not** used in CI: measured at this suite size, `-n auto` takes 5.1s

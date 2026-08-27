@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+#
+# Run exactly what CI runs, so a red commit cannot leave this clone.
+#
+# Enable once per clone:
+#
+#     git config core.hooksPath hooks
+#
+# .git/hooks is not version controlled, so the hook lives here and
+# core.hooksPath points at it - that way it ships with the repo instead of
+# being something each clone has to be told about twice.
+#
+# This deliberately FAILS when the tools are missing rather than skipping.
+# A hook that passes without checking is worse than no hook: it manufactures
+# confidence. If the dev tools are not on PATH, point at a venv:
+#
+#     WHC_VENV=/tmp/whc git push
+#
+# Escape hatch, when you mean it: git push --no-verify
+
+set -euo pipefail
+
+BIN=""
+if [ -n "${WHC_VENV:-}" ]; then
+    BIN="${WHC_VENV}/bin/"
+elif [ -n "${VIRTUAL_ENV:-}" ]; then
+    BIN="${VIRTUAL_ENV}/bin/"
+fi
+
+missing=()
+for tool in black mypy pytest; do
+    command -v "${BIN}${tool}" >/dev/null 2>&1 || missing+=("${tool}")
+done
+
+if [ ${#missing[@]} -gt 0 ]; then
+    cat >&2 <<EOF
+pre-push: refusing to push - cannot run the CI checks.
+          missing: ${missing[*]}
+
+Not skipping them: a hook that passes without checking is worse than no hook.
+Set up the dev environment (see CLAUDE.md, "## Checks"):
+
+    python3 -m venv /tmp/whc && /tmp/whc/bin/pip install -e '.[dev]'
+    WHC_VENV=/tmp/whc git push
+
+EOF
+    exit 1
+fi
+
+echo "pre-push: black --check"
+"${BIN}black" --check wan_healthcheck/ tests/
+
+echo "pre-push: mypy --strict"
+"${BIN}mypy" --strict wan_healthcheck/
+
+echo "pre-push: pytest"
+"${BIN}pytest" -q
+
+echo "pre-push: CI checks passed"
