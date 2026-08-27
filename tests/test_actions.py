@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from ipaddress import IPv6Address
+from ipaddress import IPv6Address, IPv6Network
 from pathlib import Path
 from unittest import mock
 from wan_healthcheck import actions as actions_mod
@@ -89,6 +89,35 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
         # 3 bursts x 3 interfaces x 1 link-local source
         self.assertEqual(send.call_count, 9)
         self.assertEqual(self.track.read_text(), "1\n")
+
+    async def test_deprecate_within_reaches_the_prefix_lookup(self) -> None:
+        """The guard is only useful if the setting is actually threaded
+        through to prefixes_for_interface on every burst and interface."""
+        allowed = (IPv6Network("2601:240::/26"),)
+        actions = Actions(
+            make_settings(
+                track_file=self.track,
+                dropin_root=self.settings.dropin_root,
+                deprecate_within=allowed,
+            )
+        )
+        with (
+            mock.patch.object(actions_mod, "apply_networkd"),
+            mock.patch.object(actions_mod, "send_ra_packet"),
+            mock.patch.object(
+                actions_mod, "prefixes_for_interface", return_value=[]
+            ) as prefixes,
+            mock.patch.object(
+                actions_mod,
+                "link_locals_for_interface",
+                return_value=[IPv6Address("fe80::3")],
+            ),
+            mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0),
+        ):
+            await actions.ensure_failover()
+        self.assertTrue(prefixes.call_args_list)
+        for call in prefixes.call_args_list:
+            self.assertEqual(call.kwargs["within"], allowed)
 
     async def test_failover_already_applied_is_quiet(self) -> None:
         for path in self.dropins.values():

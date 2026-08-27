@@ -4,6 +4,7 @@ import asyncio
 import json
 import signal
 import sys
+from ipaddress import IPv6Network
 import time
 from pathlib import Path
 from typing import Any
@@ -160,6 +161,18 @@ async def _oneshot(settings: Settings, action: str) -> int:
     "IPv6 half of a failover to do anything.",
 )
 @click.option(
+    "--deprecate-within",
+    "deprecate_within",
+    multiple=True,
+    default=(),
+    show_default=True,
+    help="Only deprecate prefixes inside this network. Repeatable. Empty "
+    "means every global prefix on the RA interfaces, which is right for a "
+    "router with one WAN. Set it to the local ISP's aggregate on a router "
+    "that can SLAAC an address out of its peer's prefix, or a failover "
+    "deprecates the peer's healthy prefix across the whole LAN.",
+)
+@click.option(
     "--track-file",
     type=click.Path(path_type=Path),
     default=Path("/run/wan_healthcheck/wan_weight"),
@@ -196,6 +209,7 @@ def cli(
     family_fail_pct: float,
     heartbeat_s: float,
     ra_interfaces: tuple[str, ...],
+    deprecate_within: tuple[str, ...],
     track_file: Path,
     dropin_root: Path,
     port: int,
@@ -204,6 +218,12 @@ def cli(
 ) -> None:
     """WAN health check and failover. Default command: failover."""
     setup_logging()
+    try:
+        parsed_deprecate_within = tuple(
+            IPv6Network(network) for network in deprecate_within
+        )
+    except ValueError as exc:
+        raise click.BadParameter(str(exc), param_hint="--deprecate-within") from exc
     ctx.obj = Settings(
         interface=interface,
         targets_v4=targets_v4,
@@ -214,6 +234,7 @@ def cli(
         family_fail_pct=family_fail_pct,
         heartbeat_s=heartbeat_s,
         ra_interfaces=ra_interfaces,
+        deprecate_within=parsed_deprecate_within,
         track_file=track_file,
         dropin_root=dropin_root,
         port=port,

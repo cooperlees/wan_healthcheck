@@ -60,11 +60,17 @@ class Actions:
         Sent *after* networkd has gone quiet - otherwise its next scheduled
         advert would re-advertise the prefix at its normal lifetime and undo
         the deprecation within seconds.
+
+        Restricted to `deprecate_within` when set, so a router that also holds
+        an address in its peer's ISP space cannot deprecate the peer's healthy
+        prefix across the LAN.
         """
         s = self._settings
         for burst in range(DEPRECATION_BURSTS):
             for interface in s.ra_interfaces:
-                prefixes = prefixes_for_interface(interface)
+                prefixes = prefixes_for_interface(
+                    interface, within=s.deprecate_within
+                )
                 packet = build_router_advert(prefixes)
                 for source in link_locals_for_interface(interface):
                     try:

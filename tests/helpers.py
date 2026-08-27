@@ -17,6 +17,7 @@ def make_settings(**overrides: Any) -> Settings:
         "family_fail_pct": 100.0,
         "heartbeat_s": 300.0,
         "ra_interfaces": ("vlan69", "vlan70", "br-k8"),
+        "deprecate_within": (),
         "track_file": Path("/nonexistent/att_weight"),
         "dropin_root": Path("/nonexistent/run-systemd-network"),
         "port": 42,
@@ -42,6 +43,8 @@ IF_INET6_FIXTURE = "\n".join(
         # static + kernel link-locals -> RA sources
         "fe800000000000000000000000000002 05 40 20 80 vlan69",
         "fe80000000000000ae1f6bfffe6f0d97 05 40 20 80 vlan69",
+        # a global in a DIFFERENT ISP's space, SLAAC'd off the peer's RA
+        "26012400111100080000000000000001 05 40 00 80 vlan69",
         # other interface -> ignored
         "26001700111100060000000000000001 06 40 00 80 vlan70",
         "fe800000000000000000000000000002 06 40 20 80 vlan70",

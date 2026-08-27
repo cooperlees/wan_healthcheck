@@ -55,6 +55,14 @@ No test needs root, real sockets, `ping`, or a live networkd.
 
 ## Design decisions that are intentional — do not "fix" them
 
+- **`prefixes_for_interface(within=...)` defaults to empty, meaning "every
+  global prefix on the link".** That is correct for a router with one WAN, and
+  changing the default would silently disarm single-WAN deployments. On a LAN
+  with two ISPs the caller must pass its own ISP's aggregate: a router that
+  SLAACs off its peer's RAs holds an address in the peer's prefix, and an
+  unfiltered deprecation then tells every client to stop preferring a healthy
+  WAN. Measured in a live dual-WAN network before the option existed.
+
 - **Detection is per address family; the response is all-or-nothing.** Either
   family failing moves *both* stacks. Chosen for symmetry over a split-stack
   LAN, where IPv4 goes out one router and IPv6 the other with different NAT

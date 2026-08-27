@@ -362,6 +362,27 @@ stopped) do they act on the drop-ins and track file directly.
 `--dry-run` works with every command and executes nothing, logging what it
 would have done.
 
+### `--deprecate-within`, on a LAN with two ISPs
+
+By default a failover deprecates **every** global prefix on the RA interfaces.
+That is right for a router with one WAN, but wrong the moment a router can hold
+an address in the *other* router's ISP space - which happens whenever it SLAACs
+off its peer's RAs. A failover would then advertise "stop preferring the peer's
+prefix" to the whole LAN, taking down a WAN that is perfectly healthy.
+
+Pass the local ISP's aggregate, repeatable, and only prefixes inside it can
+ever be deprecated:
+
+```bash
+wan_healthcheck --deprecate-within 2600:1700::/28 ...   # the ATT router
+wan_healthcheck --deprecate-within 2601:240::/26  ...   # the Comcast router
+```
+
+Prefer the ISP's registry allocation over your delegated prefix, so a renumber
+does not silently disarm the guard. The belt-and-braces fix is to stop forming
+those addresses at all (`[IPv6AcceptRA] UseAutonomousPrefix=no` in networkd),
+but this makes the mistake impossible to express regardless.
+
 ## HTTP API and metrics
 
 Served on `[::]:42` by default (`--port`).
@@ -441,8 +462,14 @@ two lists in sync.
 - The daemon steers **clients**, not the router it runs on. The primary keeps
   using its own broken uplink for its own traffic.
 - IPv6 suppression requires systemd-networkd.
-- The backup's own RAs are not health-gated by report-only mode; it keeps
-  advertising itself (at low preference) even if its own WAN is dead.
+- The backup's own RAs are not health-gated *while it runs report-only*; it
+  keeps advertising itself (at low preference) even if its own WAN is dead. Arm
+  it against its own WAN to fix that - see `--deprecate-within` first if both
+  routers share a LAN segment.
+- A failover cannot deprecate a prefix while remaining a router:
+  `build_router_advert()` always sends `routerlifetime=0`. So "my WAN is dead,
+  stop using my prefix" and "I am no longer a default router" cannot be
+  expressed separately.
 
 ## License
 

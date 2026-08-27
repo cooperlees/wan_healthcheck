@@ -40,9 +40,22 @@ def _parse_if_inet6_line(line: str) -> tuple[IPv6Address, int, int, str] | None:
 
 
 def prefixes_for_interface(
-    interface: str, proc_path: Path = PROC_IF_INET6
+    interface: str,
+    proc_path: Path = PROC_IF_INET6,
+    within: Sequence[IPv6Network] = (),
 ) -> list[IPv6Network]:
-    """Global-scope /64s on `interface` (the prefixes networkd advertises)."""
+    """Global-scope /64s on `interface` (the prefixes networkd advertises).
+
+    `within` restricts the result to prefixes inside one of those networks.
+    Empty (the default) returns every global prefix on the link, which is what
+    a router with a single WAN wants.
+
+    It matters when a router can hold an address in the *other* router's ISP
+    space - which happens whenever it SLAACs off its peer's RAs. Deprecating
+    everything on the link would then advertise "stop preferring the peer's
+    prefix" to the whole LAN, taking down a WAN that is perfectly healthy.
+    Passing the local ISP's aggregate makes that impossible to express.
+    """
     prefixes: list[IPv6Network] = []
     for line in proc_path.read_text().splitlines():
         parsed = _parse_if_inet6_line(line)
@@ -54,6 +67,8 @@ def prefixes_for_interface(
         if not address.is_global:
             continue
         network = IPv6Network((address, 64), strict=False)
+        if within and not any(network.subnet_of(allowed) for allowed in within):
+            continue
         if network not in prefixes:
             prefixes.append(network)
     return prefixes

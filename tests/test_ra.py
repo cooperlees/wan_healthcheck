@@ -62,12 +62,64 @@ class ProcNetParsingTest(unittest.TestCase):
         self.proc.write_text(IF_INET6_FIXTURE)
 
     def test_prefixes_for_interface(self) -> None:
+        """No filter: every global /64 on the link, both ISPs' included."""
         self.assertEqual(
             prefixes_for_interface("vlan69", self.proc),
             [
                 IPv6Network("2600:1700:1111:2::/64"),
                 IPv6Network("2600:1700:1111:4::/64"),
+                IPv6Network("2601:2400:1111:8::/64"),
             ],
+        )
+
+    def test_within_keeps_only_local_isp(self) -> None:
+        """The guard: a router holding a SLAAC address out of its peer's
+        prefix must not be able to deprecate that peer's healthy prefix."""
+        self.assertEqual(
+            prefixes_for_interface(
+                "vlan69", self.proc, within=[IPv6Network("2600:1700::/28")]
+            ),
+            [
+                IPv6Network("2600:1700:1111:2::/64"),
+                IPv6Network("2600:1700:1111:4::/64"),
+            ],
+        )
+
+    def test_within_the_other_way_round(self) -> None:
+        self.assertEqual(
+            prefixes_for_interface(
+                "vlan69", self.proc, within=[IPv6Network("2601:2400::/26")]
+            ),
+            [IPv6Network("2601:2400:1111:8::/64")],
+        )
+
+    def test_within_accepts_several_networks(self) -> None:
+        self.assertEqual(
+            prefixes_for_interface(
+                "vlan69",
+                self.proc,
+                within=[
+                    IPv6Network("2600:1700::/28"),
+                    IPv6Network("2601:2400::/26"),
+                ],
+            ),
+            prefixes_for_interface("vlan69", self.proc),
+        )
+
+    def test_within_matching_nothing_is_empty(self) -> None:
+        """An RA with no prefixes still withdraws the router (lifetime 0),
+        so this is degraded but not broken."""
+        self.assertEqual(
+            prefixes_for_interface(
+                "vlan69", self.proc, within=[IPv6Network("2a00::/12")]
+            ),
+            [],
+        )
+
+    def test_empty_within_is_a_no_op(self) -> None:
+        self.assertEqual(
+            prefixes_for_interface("vlan69", self.proc, within=()),
+            prefixes_for_interface("vlan69", self.proc),
         )
 
     def test_prefixes_other_interface(self) -> None:
