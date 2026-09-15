@@ -66,6 +66,16 @@ class MetricsTest(unittest.TestCase):
         metrics.observe_state(state, 50.0)
         self.assertEqual(get("wan_healthcheck_family_healthy", {"family": "ipv4"}), 0)
 
+    def test_prefix_promoted_follows_mode(self) -> None:
+        metrics = Metrics()
+        state = HealthState()
+        get = metrics.registry.get_sample_value
+        metrics.observe_state(state, 100.0)
+        self.assertEqual(get("wan_healthcheck_prefix_promoted"), 0)
+        state.prefix_mode = "promoted"
+        metrics.observe_state(state, 100.0)
+        self.assertEqual(get("wan_healthcheck_prefix_promoted"), 1)
+
     def test_threshold_metric_exported(self) -> None:
         metrics = Metrics()
         metrics.family_fail_pct_threshold.set(75.0)

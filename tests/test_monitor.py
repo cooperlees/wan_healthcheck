@@ -184,3 +184,131 @@ class MonitorTickTest(unittest.IsolatedAsyncioTestCase):
         await self.monitor.tick(self._results(True))
         self.actions.ensure_failover.assert_awaited()
         self.actions.ensure_fallback.assert_not_awaited()
+
+
+class StandbyPromotionTest(unittest.IsolatedAsyncioTestCase):
+    """The backup router's prefix lifecycle: deprecated while the primary
+    is healthy, promoted while it reports failed over, damped on return."""
+
+    def _monitor(self, **overrides: Any) -> Monitor:
+        settings = make_settings(
+            fall=2,
+            rise=3,
+            standby_deprecate=True,
+            promote_on_peer_failover_url="http://[fd00:1::2]:42",
+            **overrides,
+        )
+        actions = mock.MagicMock()
+        actions.ensure_failover = mock.AsyncMock()
+        actions.ensure_fallback = mock.AsyncMock()
+        actions.ensure_standby = mock.AsyncMock()
+        return Monitor(settings, HealthState(), Metrics(), actions)
+
+    @staticmethod
+    def _results(ok: bool) -> dict[str, bool]:
+        return {t: ok for t in ("1.1.1.1", "8.8.8.8", "2606::1", "2001::8")}
+
+    async def test_healthy_peer_means_standby(self) -> None:
+        monitor = self._monitor()
+        with mock.patch.object(
+            monitor_mod, "api_request", new=mock.AsyncMock(return_value={})
+        ):
+            await monitor.tick(self._results(True))
+        monitor.actions.ensure_standby.assert_awaited_once_with(promoted=False)
+        self.assertEqual(monitor.state.prefix_mode, "standby")
+
+    async def test_failed_over_peer_promotes_after_fall(self) -> None:
+        monitor = self._monitor()
+        with mock.patch.object(
+            monitor_mod,
+            "api_request",
+            new=mock.AsyncMock(return_value={"failed_over": True}),
+        ):
+            await monitor.tick(self._results(True))
+            monitor.actions.ensure_standby.assert_awaited_once_with(promoted=False)
+            await monitor.tick(self._results(True))
+        monitor.actions.ensure_standby.assert_awaited_with(promoted=True)
+        self.assertEqual(monitor.state.prefix_mode, "promoted")
+        self.assertEqual(
+            monitor.metrics.registry.get_sample_value(
+                "wan_healthcheck_prefix_promoted"
+            ),
+            1,
+        )
+
+    async def test_demotion_waits_for_rise(self) -> None:
+        # rise=3: two healthy polls after a promotion must NOT demote yet -
+        # that hold is what keeps a flapping primary from flapping flows.
+        monitor = self._monitor()
+        failed = mock.AsyncMock(return_value={"failed_over": True})
+        healthy = mock.AsyncMock(return_value={"failed_over": False})
+        with mock.patch.object(monitor_mod, "api_request", new=failed):
+            await monitor.tick(self._results(True))
+            await monitor.tick(self._results(True))
+        self.assertEqual(monitor.state.prefix_mode, "promoted")
+        with mock.patch.object(monitor_mod, "api_request", new=healthy):
+            await monitor.tick(self._results(True))
+            await monitor.tick(self._results(True))
+            self.assertEqual(monitor.state.prefix_mode, "promoted")
+            await monitor.tick(self._results(True))
+        self.assertEqual(monitor.state.prefix_mode, "standby")
+        monitor.actions.ensure_standby.assert_awaited_with(promoted=False)
+
+    async def test_unreachable_peer_damps_to_standby(self) -> None:
+        monitor = self._monitor()
+        monitor.state.peer_failed_over = True
+        monitor.state.prefix_mode = "promoted"
+        with mock.patch.object(
+            monitor_mod, "api_request", new=mock.AsyncMock(return_value=None)
+        ):
+            await monitor.tick(self._results(True))
+            await monitor.tick(self._results(True))
+            self.assertEqual(monitor.state.prefix_mode, "promoted")
+            await monitor.tick(self._results(True))
+        self.assertEqual(monitor.state.prefix_mode, "standby")
+
+    async def test_own_degraded_wan_wins_over_promotion(self) -> None:
+        # A dead own-WAN must drain via the failover path, never promote -
+        # checked on the degraded ticks, where failed_over is already true
+        # (fall=2) and the standby path must not run.
+        monitor = self._monitor()
+        with mock.patch.object(
+            monitor_mod,
+            "api_request",
+            new=mock.AsyncMock(return_value={"failed_over": True}),
+        ):
+            await monitor.tick(self._results(False))
+            monitor.actions.ensure_standby.assert_awaited_once_with(promoted=False)
+            await monitor.tick(self._results(False))
+        monitor.actions.ensure_failover.assert_awaited()
+        # No promotion happened on either tick: first was standby, second
+        # was the failover drain.
+        for call in monitor.actions.ensure_standby.await_args_list:
+            self.assertEqual(call.kwargs, {"promoted": False})
+
+    async def test_no_watch_url_never_standbys(self) -> None:
+        # standby_deprecate without a watch URL: standby deprecation still
+        # runs (it is the steady state), but nothing can ever promote.
+        settings = make_settings(fall=2, rise=3, standby_deprecate=True)
+        actions = mock.MagicMock()
+        actions.ensure_failover = mock.AsyncMock()
+        actions.ensure_fallback = mock.AsyncMock()
+        actions.ensure_standby = mock.AsyncMock()
+        monitor = Monitor(settings, HealthState(), Metrics(), actions)
+        with mock.patch.object(
+            monitor_mod, "api_request", new=mock.AsyncMock(return_value={})
+        ):
+            await monitor.tick(self._results(True))
+        monitor.actions.ensure_standby.assert_awaited_once_with(promoted=False)
+        monitor.actions.ensure_fallback.assert_not_awaited()
+
+    async def test_advertise_cadence(self) -> None:
+        monitor = self._monitor()
+        monitor.actions.ensure_standby.reset_mock()
+        with mock.patch.object(
+            monitor_mod, "api_request", new=mock.AsyncMock(return_value={})
+        ):
+            await monitor.tick(self._results(True))
+            # Same mode, within the cadence: no re-send.
+            await monitor.tick(self._results(True))
+        self.assertEqual(monitor.actions.ensure_standby.await_count, 1)

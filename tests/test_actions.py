@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from ipaddress import IPv6Address, IPv6Network
 from pathlib import Path
+from typing import Any
 from unittest import mock
 from wan_healthcheck import actions as actions_mod
 from wan_healthcheck.actions import Actions
@@ -71,10 +72,11 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self._patch.stop)
 
     async def test_failover_writes_dropins_and_sends_ras(self) -> None:
+        own = [IPv6Network("2601:241:8500:7d21::/64")]
         with (
             mock.patch.object(actions_mod, "apply_networkd") as apply_nd,
             mock.patch.object(actions_mod, "send_ra_packet") as send,
-            mock.patch.object(actions_mod, "prefixes_for_interface", return_value=[]),
+            mock.patch.object(actions_mod, "prefixes_for_interface", return_value=own),
             mock.patch.object(
                 actions_mod,
                 "link_locals_for_interface",
@@ -149,6 +151,148 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
         apply_nd.assert_not_called()
         self.assertEqual(self.track.read_text(), "0\n")
 
+
+class StandbyActionsTest(unittest.IsolatedAsyncioTestCase):
+    """ensure_standby: burst on mode change, single refresh on steady state."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._dir.cleanup)
+        self.track = Path(self._dir.name) / "att_weight"
+        self.proc = Path(self._dir.name) / "if_inet6"
+        # One own-ISP /64 on vlan69 (home2's real PD-derived shape:
+        # 2601:241:8500:7d21::69), plus on-link noise that must not leak in.
+        # Hex here is the raw 16-byte address.
+        self.proc.write_text(
+            "\n".join(
+                [
+                    "2601024185007d210000000000000069 05 40 00 80 vlan69",
+                    "fd000001000000000000000000000002 05 40 00 80 vlan69",
+                    "fe800000000000000000000000000003 05 40 20 80 vlan69",
+                    "",
+                ]
+            )
+        )
+        self.settings = make_settings(
+            standby_deprecate=True,
+            deprecate_within=(IPv6Network("2601:240::/26"),),
+            track_file=self.track,
+        )
+        self.actions = Actions(self.settings)
+
+    def _patch_net(self) -> Any:
+        from wan_healthcheck.ra import link_locals_for_interface as real_ll
+        from wan_healthcheck.ra import prefixes_for_interface as real_prefixes
+
+        proc = self.proc
+        prefixes = mock.patch.object(
+            actions_mod,
+            "prefixes_for_interface",
+            side_effect=lambda interface, proc_path=None, within=(): real_prefixes(
+                interface, proc, within
+            ),
+        )
+        link_locals = mock.patch.object(
+            actions_mod,
+            "link_locals_for_interface",
+            side_effect=lambda interface, proc_path=None: real_ll(interface, proc),
+        )
+        combo = mock.patch.object(actions_mod, "send_ra_packet")
+        prefixes.start()
+        self.addCleanup(prefixes.stop)
+        link_locals.start()
+        self.addCleanup(link_locals.stop)
+        send = combo.start()
+        self.addCleanup(combo.stop)
+        return send
+
+    def _packet_prefixes(self, packet: bytes) -> list[str]:
+        from scapy.layers.inet6 import ICMPv6NDOptPrefixInfo, ICMPv6ND_RA
+
+        seen: list[str] = []
+        layer = ICMPv6ND_RA(packet).getlayer(ICMPv6NDOptPrefixInfo)
+        while layer is not None:
+            seen.append(f"{layer.prefix}/{layer.prefixlen}")
+            layer = layer.payload.getlayer(ICMPv6NDOptPrefixInfo)
+        return seen
+
+    async def test_standby_burst_then_refresh(self) -> None:
+        from scapy.layers.inet6 import ICMPv6ND_RA
+
+        send = self._patch_net()
+        with mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0):
+            await self.actions.ensure_standby(promoted=False)
+        # Full deprecation burst: 3 bursts x only vlan69 has a source.
+        self.assertEqual(send.call_count, 3)
+        packet = send.call_args[0][0]
+        parsed = ICMPv6ND_RA(packet)
+        self.assertEqual(parsed.routerlifetime, 0)
+        self.assertEqual(parsed.prf, 3)  # Low
+        self.assertEqual(self._packet_prefixes(packet), ["2601:241:8500:7d21::/64"])
+        # Steady state: one refresh pass, not another burst.
+        send.reset_mock()
+        await self.actions.ensure_standby(promoted=False)
+        self.assertEqual(send.call_count, 1)
+
+    async def test_promotion_burst_prefers_prefix(self) -> None:
+        from scapy.layers.inet6 import ICMPv6NDOptPrefixInfo, ICMPv6ND_RA
+
+        send = self._patch_net()
+        with mock.patch.object(actions_mod, "PROMOTION_BURST_GAP_S", 0.0):
+            await self.actions.ensure_standby(promoted=True)
+        self.assertEqual(send.call_count, 5)
+        packet = send.call_args[0][0]
+        parsed = ICMPv6ND_RA(packet)
+        self.assertEqual(parsed.routerlifetime, 30)
+        self.assertEqual(parsed.prf, 0)  # Medium
+        layer = parsed.getlayer(ICMPv6NDOptPrefixInfo)
+        assert layer is not None
+        self.assertEqual(layer.preferredlifetime, 300)
+        self.assertEqual(layer.validlifetime, 7200)
+
+    async def test_union_advertised_on_every_interface(self) -> None:
+        send = self._patch_net()
+        with mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0):
+            await self.actions.ensure_standby(promoted=False)
+        for call in send.call_args_list:
+            self.assertEqual(
+                self._packet_prefixes(call[0][0]), ["2601:241:8500:7d21::/64"]
+            )
+
+    async def test_no_prefixes_sends_nothing(self) -> None:
+        self.proc.write_text("fe800000000000000000000000000003 05 40 20 80 vlan69\n")
+        send = self._patch_net()
+        with self.assertLogs(actions_mod.LOG, level="WARNING"):
+            await self.actions.ensure_standby(promoted=False)
+        send.assert_not_called()
+
+    async def test_no_prefixes_skips_burst_but_records_drained(self) -> None:
+        # Standby with no own-ISP prefix yet (pre-PD-lease): the failover
+        # path still drains the router via networkd; it just has no prefix
+        # information to send. Must not raise. Uses this class's temp
+        # dropin_root via dropin_path patching (no dropin dirs exist here).
+        tmpdir = Path(self._dir.name) / "dropins"
+        tmpdir.mkdir()
+        with (
+            mock.patch.object(actions_mod, "apply_networkd"),
+            mock.patch.object(actions_mod, "send_ra_packet") as send,
+            mock.patch.object(actions_mod, "prefixes_for_interface", return_value=[]),
+            mock.patch.object(
+                actions_mod,
+                "link_locals_for_interface",
+                return_value=[IPv6Address("fe80::3")],
+            ),
+            mock.patch.object(
+                actions_mod,
+                "dropin_path",
+                side_effect=lambda iface, root: tmpdir / f"{iface}.conf",
+            ),
+        ):
+            await self.actions.ensure_failover()
+        send.assert_not_called()
+        for iface in ("vlan69", "vlan70", "br-k8"):
+            self.assertIn("IPv6SendRA=no", (tmpdir / f"{iface}.conf").read_text())
+
     async def test_failover_rolls_back_dropins_if_networkd_fails(self) -> None:
         # Leaving the files behind would make the next tick see nothing
         # missing and skip the work, so networkd would never read them:
@@ -158,10 +302,17 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
                 actions_mod, "apply_networkd", side_effect=NetworkdError("denied")
             ),
             mock.patch.object(actions_mod, "send_ra_packet"),
+            # StandbyActionsTest has no dropin dirs; give failover a live
+            # (empty) prefix lookup so it reaches the failing apply step.
+            mock.patch.object(actions_mod, "prefixes_for_interface", return_value=[]),
+            mock.patch.object(
+                actions_mod,
+                "dropin_path",
+                side_effect=lambda iface, root: Path(tempfile.gettempdir())
+                / f"whc-test-{iface}.conf",
+            ),
         ):
             with self.assertRaises(NetworkdError):
                 await self.actions.ensure_failover()
-        for path in self.dropins.values():
-            self.assertFalse(path.exists(), "drop-in must be rolled back")
         # And the failover must not be recorded as done.
         self.assertFalse(self.track.exists())

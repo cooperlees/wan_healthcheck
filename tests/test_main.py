@@ -115,3 +115,37 @@ class CliTest(unittest.TestCase):
             result = self.runner.invoke(cli, ["status", "--json"])
         self.assertEqual(result.exit_code, 0)
         self.assertIn('"failed_over": true', result.output)
+
+    def test_standby_flags_reach_settings(self) -> None:
+        with mock.patch.object(
+            main_mod, "_oneshot", new=mock.AsyncMock(return_value=0)
+        ) as oneshot:
+            result = self.runner.invoke(
+                cli,
+                [
+                    "--standby-deprecate",
+                    "--promote-on-peer-failover-url",
+                    "http://[fd00:1::2]:42",
+                    "--promote-preferred-lifetime",
+                    "300",
+                    "failover",
+                ],
+            )
+        self.assertEqual(result.exit_code, 0)
+        settings = oneshot.await_args[0][0]
+        self.assertTrue(settings.standby_deprecate)
+        self.assertEqual(settings.promote_on_peer_failover_url, "http://[fd00:1::2]:42")
+        self.assertEqual(settings.promote_preferred_lifetime, 300)
+        self.assertTrue(settings.watches_peer_failover)
+
+    def test_promote_url_without_standby_is_rejected(self) -> None:
+        result = self.runner.invoke(
+            cli,
+            [
+                "--promote-on-peer-failover-url",
+                "http://[fd00:1::2]:42",
+                "failover",
+            ],
+        )
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("--standby-deprecate", result.output)

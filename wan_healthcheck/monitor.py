@@ -25,6 +25,7 @@ class Monitor:
         self.metrics = metrics
         self.actions = actions
         self._last_heartbeat = 0.0
+        self._last_advertise = 0.0
 
     def _maybe_heartbeat(self, results: dict[str, bool], now: float) -> None:
         """Periodic liveness line.
@@ -47,8 +48,13 @@ class Monitor:
             peer = " peer={}".format(
                 "healthy" if self.state.peer_healthy else "UNHEALTHY"
             )
+        standby = ""
+        if self.settings.standby_deprecate:
+            standby = " prefix_mode={}".format(self.state.prefix_mode)
+            if self.settings.promote_on_peer_failover_url:
+                standby += " peer_failed_over={}".format(self.state.peer_failed_over)
         LOG.info(
-            "heartbeat: %s %s (%s) ok_streak=%d fail_streak=%d %s%s",
+            "heartbeat: %s %s (%s) ok_streak=%d fail_streak=%d %s%s%s",
             self.settings.interface or "WAN",
             "HEALTHY" if self.state.healthy else "DEGRADED",
             "report-only" if self.settings.dry_run else "armed",
@@ -56,6 +62,7 @@ class Monitor:
             self.state.consecutive_failures,
             families,
             peer,
+            standby,
         )
 
     async def _refresh_peer(self) -> None:
@@ -94,8 +101,67 @@ class Monitor:
                 "HEALTHY" if self.state.peer_healthy else "UNHEALTHY",
             )
 
+    async def _refresh_peer_failover(self) -> None:
+        """Watch the primary: has it moved traffic here?
+
+        Separate from _refresh_peer's usability gate: that one asks "is the
+        peer usable" (home1 watching home2); this one asks "has the peer
+        failed over" (home2 watching home1). A failed_over peer is a
+        promote signal, not an unhealthy one. An unreachable peer damps back
+        toward standby rather than flapping: losing visibility must not
+        leave clients sourcing from a prefix nobody refreshed.
+        """
+        if not self.settings.watches_peer_failover:
+            return
+        reply = await api_request(
+            self.settings,
+            "GET",
+            "/api/v1/status",
+            base=self.settings.promote_on_peer_failover_url,
+        )
+        if self.state.record_peer_failover(
+            bool(reply.get("failed_over", False)) if reply is not None else False,
+            self.settings.fall,
+            self.settings.rise,
+        ):
+            LOG.warning(
+                "Peer %s failover is now %s",
+                self.settings.promote_on_peer_failover_url,
+                (
+                    "ACTIVE (promoting own prefixes)"
+                    if self.state.peer_failed_over
+                    else "clear (prefixes standby-deprecated again)"
+                ),
+            )
+
+    async def _apply_standby(self, now: float) -> None:
+        """Standby path: own WAN healthy, prefixes deprecated or promoted.
+
+        Own-WAN-degraded takes the normal failover path instead (stop
+        advertising, deprecate, drop VRRP) - a dead WAN must be drained,
+        not promoted. Otherwise the mode follows the damped peer watch:
+        promoted while the primary reports failed over, standby otherwise.
+        Sends are cadenced by advertise_interval_s; the burst/refresh split
+        lives in Actions.
+        """
+        promoted = self.state.peer_failed_over
+        mode = "promoted" if promoted else "standby"
+        if self.state.prefix_mode != mode:
+            LOG.warning(
+                "Prefix mode -> %s (%s own prefixes on %s)",
+                mode,
+                "promoting" if promoted else "deprecating",
+                ",".join(self.settings.ra_interfaces),
+            )
+            self.state.prefix_mode = mode
+            self._last_advertise = 0.0
+        if now - self._last_advertise >= self.settings.advertise_interval_s:
+            self._last_advertise = now
+            await self.actions.ensure_standby(promoted=promoted)
+
     async def tick(self, results: dict[str, bool] | None = None) -> None:
         await self._refresh_peer()
+        await self._refresh_peer_failover()
         if results is None:
             results = await probe_round(self.settings)
         self.state.probe_results = results
@@ -117,10 +183,9 @@ class Monitor:
                 )
         if self.state.failed_over != was_failed_over:
             self.metrics.observe_effective_change(self.state.failed_over)
-        self.metrics.observe_state(self.state, self.settings.family_fail_pct)
-        # Refreshed every tick rather than only on transition: the mtime is
-        # the source of truth, and this keeps the gauge from ever sitting at
-        # 0 (which reads as "1970" - i.e. 57 years - on a dashboard).
+        # Refreshed here (not only on transition): the mtime is the source
+        # of truth, and this keeps the gauge from ever sitting at 0 (which
+        # reads as "1970" - i.e. 57 years - on a dashboard).
         self.state.state_since = state_since(
             self.settings.track_file, self.state.last_change
         )
@@ -128,5 +193,10 @@ class Monitor:
         self._maybe_heartbeat(results, time.time())
         if self.state.failed_over:
             await self.actions.ensure_failover()
+        elif self.settings.standby_deprecate:
+            await self._apply_standby(time.time())
         else:
             await self.actions.ensure_fallback()
+        # After the action ran: prefix_mode (set by _apply_standby) is now
+        # final for this tick, so the snapshot includes it.
+        self.metrics.observe_state(self.state, self.settings.family_fail_pct)

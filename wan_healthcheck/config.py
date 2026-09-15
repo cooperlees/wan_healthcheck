@@ -27,6 +27,24 @@ class Settings:
     # via SLAAC off the peer's own RAs - must set this, or a failover
     # deprecates the peer's healthy prefix across the whole LAN.
     deprecate_within: tuple[IPv6Network, ...]
+    # Standby deprecation: while healthy, keep advertising the own-ISP
+    # prefixes with preferred lifetime 0 (router lifetime stays 0 - the
+    # daemon's packets never make this box a router, they only carry prefix
+    # information), so clients prefer the primary's WAN and only source
+    # from this prefix when promoted. Off by default; the primary has no
+    # reason to deprecate a prefix nothing should avoid.
+    standby_deprecate: bool
+    # Backup-promotion watch: poll this peer's /api/v1/status every tick
+    # and promote the standby-deprecated prefixes (preferred 300, router
+    # Medium) while the peer reports failed_over. Deliberately separate
+    # from peer_url: that gate asks "is the peer usable", this asks "has
+    # the peer moved traffic here". Empty disables the watch.
+    promote_on_peer_failover_url: str
+    # Prefix preferred/valid lifetimes for the promotion RAs, and the
+    # re-advert cadence (seconds between refresh sends) while promoted.
+    promote_preferred_lifetime: int
+    promote_valid_lifetime: int
+    advertise_interval_s: float
     track_file: Path
     dropin_root: Path
     port: int
@@ -37,3 +55,7 @@ class Settings:
     @property
     def targets(self) -> tuple[str, ...]:
         return self.targets_v4 + self.targets_v6
+
+    @property
+    def watches_peer_failover(self) -> bool:
+        return self.standby_deprecate and bool(self.promote_on_peer_failover_url)

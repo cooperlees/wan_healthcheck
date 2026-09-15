@@ -101,6 +101,12 @@ class Metrics:
             "Transitions back to the normal state",
             registry=self.registry,
         )
+        self.prefix_promoted = Gauge(
+            "wan_healthcheck_prefix_promoted",
+            "1 while own prefixes are promoted (preferred) because the "
+            "watched peer reports failed over; 0 while standby-deprecated",
+            registry=self.registry,
+        )
         self.last_state_change = Gauge(
             "wan_healthcheck_last_state_change_timestamp_seconds",
             "Unix time the failover state was last set, from the track "
@@ -117,6 +123,7 @@ class Metrics:
         self.healthy.set(1 if state.healthy else 0)
         self.forced.set(1 if state.forced_failover else 0)
         self.failed_over.set(1 if state.failed_over else 0)
+        self.prefix_promoted.set(1 if state.prefix_mode == "promoted" else 0)
         self.peer_healthy.set(1 if state.peer_healthy else 0)
         self.peer_reachable.set(1 if state.peer_reachable else 0)
         self.failover_suppressed.set(1 if state.failover_suppressed else 0)

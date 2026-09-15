@@ -24,6 +24,15 @@ class HealthState:
     peer_reachable: bool = True
     peer_checked: bool = False
     consecutive_peer_failures: int = 0
+    # Promotion watch (the standby router's view of the primary): whether
+    # the watched peer currently reports failed_over, i.e. traffic belongs
+    # here. Damped with the same fall/rise cadence as the WAN verdict so a
+    # flapping primary does not flap every client's source address with it.
+    peer_failed_over: bool = False
+    consecutive_peer_failed_over: int = 0
+    consecutive_peer_not_failed_over: int = 0
+    # Last prefix-advert mode applied on the wire by ensure_standby.
+    prefix_mode: str = "standby"
 
     @property
     def failed_over(self) -> bool:
@@ -43,6 +52,27 @@ class HealthState:
         """WAN is degraded but we are staying put because the peer is no
         better. Worth surfacing - it looks identical to "healthy" otherwise."""
         return not self.healthy and not self.peer_healthy
+
+    def record_peer_failover(self, failed_over: bool, fall: int, rise: int) -> bool:
+        """Fold one peer-failover poll into the damped counters.
+
+        Mirrors record_round's asymmetry: promote fast (fall), demote slow
+        (rise) - a recovering primary must look stable for ~rise ticks
+        before clients are moved back, or a flapping WAN flaps every flow
+        with it. Returns True on a peer_failed_over transition."""
+        if failed_over:
+            self.consecutive_peer_failed_over += 1
+            self.consecutive_peer_not_failed_over = 0
+        else:
+            self.consecutive_peer_not_failed_over += 1
+            self.consecutive_peer_failed_over = 0
+        if not self.peer_failed_over and self.consecutive_peer_failed_over >= fall:
+            self.peer_failed_over = True
+            return True
+        if self.peer_failed_over and self.consecutive_peer_not_failed_over >= rise:
+            self.peer_failed_over = False
+            return True
+        return False
 
     def record_round(self, round_ok: bool, fall: int, rise: int) -> bool:
         """Fold one probe round into the hysteresis counters; True on a
@@ -82,6 +112,8 @@ class HealthState:
             "peer_healthy": self.peer_healthy,
             "peer_reachable": self.peer_reachable,
             "peer_checked": self.peer_checked,
+            "peer_failed_over": self.peer_failed_over,
+            "prefix_mode": self.prefix_mode,
             "failover_suppressed": self.failover_suppressed,
             "state_since": self.state_since,
             "state_since_iso": datetime.fromtimestamp(self.state_since).isoformat(),

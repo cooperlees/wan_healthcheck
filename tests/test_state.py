@@ -46,5 +46,28 @@ class HealthStateTest(unittest.TestCase):
             "last_change",
             "last_change_iso",
             "probe_results",
+            "peer_failed_over",
+            "prefix_mode",
         ):
             self.assertIn(key, snapshot)
+
+    def test_record_peer_failover_damping(self) -> None:
+        # fall=2 promotes fast; rise=3 demotes slow (the Zoom hold).
+        state = HealthState()
+        self.assertFalse(state.record_peer_failover(True, fall=2, rise=3))
+        self.assertTrue(state.record_peer_failover(True, fall=2, rise=3))
+        self.assertTrue(state.peer_failed_over)
+        self.assertFalse(state.record_peer_failover(False, fall=2, rise=3))
+        self.assertFalse(state.record_peer_failover(False, fall=2, rise=3))
+        self.assertTrue(state.peer_failed_over)
+        self.assertTrue(state.record_peer_failover(False, fall=2, rise=3))
+        self.assertFalse(state.peer_failed_over)
+
+    def test_record_peer_failover_flap_resets_demotion(self) -> None:
+        state = HealthState(peer_failed_over=True)
+        state.record_peer_failover(False, fall=2, rise=3)
+        state.record_peer_failover(False, fall=2, rise=3)
+        # One more failed_over poll restarts the rise streak from zero.
+        state.record_peer_failover(True, fall=2, rise=3)
+        state.record_peer_failover(False, fall=2, rise=3)
+        self.assertTrue(state.peer_failed_over)

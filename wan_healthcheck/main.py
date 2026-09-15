@@ -196,6 +196,46 @@ async def _oneshot(settings: Settings, action: str) -> int:
     "point moving traffic to a router that has no internet either. Empty "
     "disables the gate.",
 )
+@click.option(
+    "--standby-deprecate",
+    is_flag=True,
+    default=False,
+    show_default=True,
+    help="While healthy, keep the deprecate_within prefixes deprecated "
+    "(preferred lifetime 0) via daemon-sent RAs, so clients prefer the "
+    "primary's WAN. For the router whose ISP is the backup path.",
+)
+@click.option(
+    "--promote-on-peer-failover-url",
+    default="",
+    show_default=True,
+    help="Base URL of the primary's wan_healthcheck API. While that peer "
+    "reports failed_over, promote the standby-deprecated prefixes to "
+    "preferred so clients source from this WAN. Needs --standby-deprecate; "
+    "empty disables the watch.",
+)
+@click.option(
+    "--promote-preferred-lifetime",
+    type=int,
+    default=300,
+    show_default=True,
+    help="PIO preferred lifetime advertised while promoted.",
+)
+@click.option(
+    "--promote-valid-lifetime",
+    type=int,
+    default=7200,
+    show_default=True,
+    help="PIO valid lifetime advertised while promoted.",
+)
+@click.option(
+    "--advertise-interval-s",
+    type=float,
+    default=30.0,
+    show_default=True,
+    help="Seconds between standby/promotion RA refresh sends while the "
+    "mode is unchanged. Well under the promotion preferred lifetime.",
+)
 @click.pass_context
 def cli(
     ctx: click.Context,
@@ -215,6 +255,11 @@ def cli(
     port: int,
     api_url: str,
     peer_url: str,
+    standby_deprecate: bool,
+    promote_on_peer_failover_url: str,
+    promote_preferred_lifetime: int,
+    promote_valid_lifetime: int,
+    advertise_interval_s: float,
 ) -> None:
     """WAN health check and failover. Default command: failover."""
     setup_logging()
@@ -224,6 +269,15 @@ def cli(
         )
     except ValueError as exc:
         raise click.BadParameter(str(exc), param_hint="--deprecate-within") from exc
+    if promote_on_peer_failover_url and not standby_deprecate:
+        raise click.BadParameter(
+            "--promote-on-peer-failover-url needs --standby-deprecate",
+            param_hint="--promote-on-peer-failover-url",
+        )
+    if promote_preferred_lifetime < 0 or promote_valid_lifetime < 0:
+        raise click.BadParameter(
+            "lifetimes must be >= 0", param_hint="--promote-preferred-lifetime"
+        )
     ctx.obj = Settings(
         interface=interface,
         targets_v4=targets_v4,
@@ -235,6 +289,11 @@ def cli(
         heartbeat_s=heartbeat_s,
         ra_interfaces=ra_interfaces,
         deprecate_within=parsed_deprecate_within,
+        standby_deprecate=standby_deprecate,
+        promote_on_peer_failover_url=promote_on_peer_failover_url,
+        promote_preferred_lifetime=promote_preferred_lifetime,
+        promote_valid_lifetime=promote_valid_lifetime,
+        advertise_interval_s=advertise_interval_s,
         track_file=track_file,
         dropin_root=dropin_root,
         port=port,

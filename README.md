@@ -383,6 +383,42 @@ does not silently disarm the guard. The belt-and-braces fix is to stop forming
 those addresses at all (`[IPv6AcceptRA] UseAutonomousPrefix=no` in networkd),
 but this makes the mistake impossible to express regardless.
 
+### `--standby-deprecate` + `--promote-on-peer-failover-url`: preferring one WAN
+
+On a dual-WAN LAN where one uplink should win (fiber over coax, say), the
+backup-path router passes `--standby-deprecate --deprecate-within <its own
+ISP aggregate>`: while its own WAN is healthy it keeps sending RAs that
+carry its prefixes at preferred lifetime 0 (router lifetime stays 0, so the
+packets never make it anyone's default router). Clients then prefer the
+primary's prefix for new connections per RFC 6724 rule 3, but keep the
+backup prefix usable for established flows and for return traffic.
+
+While the primary reports `failed_over` at `--promote-on-peer-failover-url`,
+the standby promotes those same prefixes to preferred
+(`--promote-preferred-lifetime`, default 300s, router preference Medium) so
+clients source from the WAN that is actually alive. Promotion is damped with
+the same `--fall`/`--rise` asymmetry as the WAN verdict: it engages after a
+few bad polls but only stands down after `--rise` consecutive healthy ones
+(~5min at defaults), so a flapping primary does not flap every flow with it.
+An unreachable peer damps back toward standby rather than holding promotion
+forever. The standby's own WAN going down takes the normal failover path
+instead (stop advertising, deprecate, drop VRRP) - a dead WAN is drained,
+never promoted.
+
+This needs networkd to *not* advertise the same prefixes itself: set
+`Announce=no` on the backup's `[DHCPPrefixDelegation]` sections, or
+networkd's next scheduled advert re-advertises them at full lifetime and
+undoes the standby within seconds. Prefixes are re-read from
+`/proc/net/if_inet6` on every send, so a DHCPv6-PD renumber takes effect
+without a restart. NAT64 (`64:ff9b::/96` here via jool/PREF64) is unaffected:
+these packets only touch the delegated GUA PIOs.
+
+```bash
+wan_healthcheck --standby-deprecate \
+  --deprecate-within 2601:240::/26 \
+  --promote-on-peer-failover-url "http://[primary]:42" ...   # the backup-path router
+```
+
 ## HTTP API and metrics
 
 Served on `[::]:42` by default (`--port`).
@@ -403,6 +439,7 @@ No authentication. Bind it somewhere only your management network can reach.
 | `wan_healthcheck_failover_suppressed` | degraded, but held back because the peer is no better |
 | `wan_healthcheck_probe_success{target,family}` | last round, per target |
 | `wan_healthcheck_failovers_total` | transitions into failed-over |
+| `wan_healthcheck_prefix_promoted` | 1 while standby prefixes are promoted (peer failed over) |
 | `wan_healthcheck_last_state_change_timestamp_seconds` | from the track file's mtime, so it survives daemon restarts |
 
 The daemon logs every transition and action, plus a heartbeat every
@@ -465,7 +502,9 @@ two lists in sync.
 - The backup's own RAs are not health-gated *while it runs report-only*; it
   keeps advertising itself (at low preference) even if its own WAN is dead. Arm
   it against its own WAN to fix that - see `--deprecate-within` first if both
-  routers share a LAN segment.
+  routers share a LAN segment. `--standby-deprecate` only steers source
+  selection while the WAN is healthy; a dead standby WAN still takes the
+  normal failover path.
 - A failover cannot deprecate a prefix while remaining a router:
   `build_router_advert()` always sends `routerlifetime=0`. So "my WAN is dead,
   stop using my prefix" and "I am no longer a default router" cannot be

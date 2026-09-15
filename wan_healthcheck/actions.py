@@ -1,6 +1,7 @@
 """The three switches a failover flips, and their reversal."""
 
 import asyncio
+from ipaddress import IPv6Network
 from pathlib import Path
 
 from .config import Settings
@@ -15,6 +16,10 @@ from .networkd import (
 from .ra import (
     DEPRECATION_BURSTS,
     DEPRECATION_BURST_GAP_S,
+    PROMOTION_BURST_GAP_S,
+    PROMOTION_BURSTS,
+    ROUTER_PREF_LOW,
+    ROUTER_PREF_MEDIUM,
     build_router_advert,
     link_locals_for_interface,
     prefixes_for_interface,
@@ -32,6 +37,13 @@ class Actions:
     not fail back. Letting networkd stop on purpose also gets its own graceful
     RFC 4861 shutdown advert (router lifetime 0) for free.
 
+    A standby-mode router (one whose own prefixes should stay out of the
+    source-selection running while the primary is healthy) instead keeps its
+    prefixes deprecated with daemon-sent RAs - router lifetime 0, preferred
+    lifetime 0 - and promotes them (preferred 300, router Medium) while the
+    primary reports failed over. Those packets never make this box a
+    default router; only prefix information rides along.
+
     In dry-run nothing is executed - every action is logged as "would ...".
     """
 
@@ -40,12 +52,102 @@ class Actions:
         # Dry-run has no state to diff against, so intent is tracked here to
         # keep the monitor loop from logging the same line every tick.
         self._last_dry_intent: str | None = None
+        # Last standby/promotion mode actually advertised on the wire, so
+        # steady state is an occasional refresh rather than a burst per tick.
+        # None = nothing sent yet this process lifetime.
+        self._last_advertised_mode: str | None = None
 
     def _dropins(self) -> list[Path]:
         return [
             dropin_path(interface, self._settings.dropin_root)
             for interface in self._settings.ra_interfaces
         ]
+
+    def _prefix_packet(
+        self, *, promoted: bool
+    ) -> tuple[dict[str, list[str]], bytes] | None:
+        """One vehicle packet per mode; None when there is nothing to say.
+
+        Prefixes are read per call (not cached) so a DHCPv6-PD renumber
+        takes effect on the next send without a restart. Returns the
+        per-interface prefixes alongside the packet for logging.
+        """
+        s = self._settings
+        by_interface: dict[str, list[str]] = {}
+        all_prefixes: list[str] = []
+        for interface in s.ra_interfaces:
+            prefixes = prefixes_for_interface(interface, within=s.deprecate_within)
+            by_interface[interface] = [str(p) for p in prefixes]
+            for prefix in prefixes:
+                if str(prefix) not in all_prefixes:
+                    all_prefixes.append(str(prefix))
+        if not all_prefixes:
+            # No own-ISP prefix on any RA interface (before the first PD
+            # lease, or after a renumber out of deprecate_within): nothing
+            # to deprecate or promote, and an empty RA would be pointless.
+            return None
+        # The union is sent on every interface: clients roam between LAN
+        # segments, and a prefix missing from a link's advert keeps whatever
+        # lifetime the client last heard - exactly the staleness this exists
+        # to prevent.
+        networks = [IPv6Network(p) for p in all_prefixes]
+        if promoted:
+            packet = build_router_advert(
+                networks,
+                valid_lifetime=s.promote_valid_lifetime,
+                preferred_lifetime=s.promote_preferred_lifetime,
+                router_lifetime=30,
+                router_preference=ROUTER_PREF_MEDIUM,
+            )
+        else:
+            packet = build_router_advert(
+                networks,
+                router_preference=ROUTER_PREF_LOW,
+            )
+        return by_interface, packet
+
+    async def _burst_prefix_adverts(self, *, promoted: bool) -> None:
+        """Send a full burst of standby-deprecation or promotion RAs.
+
+        Restricted to `deprecate_within` when set, so a router that also holds
+        an address in its peer's ISP space cannot touch the peer's healthy
+        prefix.
+        """
+        built = self._prefix_packet(promoted=promoted)
+        if built is None:
+            LOG.warning(
+                "No own-ISP prefixes on %s; skipping %s RAs",
+                ",".join(self._settings.ra_interfaces),
+                "promotion" if promoted else "standby-deprecation",
+            )
+            return
+        by_interface, packet = built
+        bursts = PROMOTION_BURSTS if promoted else DEPRECATION_BURSTS
+        gap = PROMOTION_BURST_GAP_S if promoted else DEPRECATION_BURST_GAP_S
+        kind = "promotion" if promoted else "standby-deprecation"
+        for burst in range(bursts):
+            for interface in self._settings.ra_interfaces:
+                for source in link_locals_for_interface(interface):
+                    try:
+                        send_ra_packet(packet, interface, source)
+                    except OSError as exc:
+                        LOG.error(
+                            "Failed to send %s RA on %s from %s: %s",
+                            kind,
+                            interface,
+                            source,
+                            exc,
+                        )
+                LOG.info(
+                    "Sent %s RA burst %d/%d on %s (%s)",
+                    kind,
+                    burst + 1,
+                    bursts,
+                    interface,
+                    ",".join(by_interface[interface]) or "no prefixes",
+                )
+            if burst + 1 < bursts:
+                await asyncio.sleep(gap)
 
     async def _send_deprecation_ras(self) -> None:
         """Deprecate the advertised prefixes (preferred lifetime 0).
@@ -65,30 +167,7 @@ class Actions:
         an address in its peer's ISP space cannot deprecate the peer's healthy
         prefix across the LAN.
         """
-        s = self._settings
-        for burst in range(DEPRECATION_BURSTS):
-            for interface in s.ra_interfaces:
-                prefixes = prefixes_for_interface(interface, within=s.deprecate_within)
-                packet = build_router_advert(prefixes)
-                for source in link_locals_for_interface(interface):
-                    try:
-                        send_ra_packet(packet, interface, source)
-                    except OSError as exc:
-                        LOG.error(
-                            "Failed to send deprecation RA on %s from %s: %s",
-                            interface,
-                            source,
-                            exc,
-                        )
-                LOG.info(
-                    "Sent deprecation RA burst %d/%d on %s (%d prefixes)",
-                    burst + 1,
-                    DEPRECATION_BURSTS,
-                    interface,
-                    len(prefixes),
-                )
-            if burst + 1 < DEPRECATION_BURSTS:
-                await asyncio.sleep(DEPRECATION_BURST_GAP_S)
+        await self._burst_prefix_adverts(promoted=False)
 
     async def ensure_failover(self) -> None:
         s = self._settings
@@ -145,3 +224,47 @@ class Actions:
             LOG.warning(
                 "Wrote 0 to %s (keepalived VRRP priority restored)", s.track_file
             )
+
+    async def ensure_standby(self, *, promoted: bool) -> None:
+        """Keep own prefixes deprecated (or promoted) while staying a peer.
+
+        No networkd drop-ins, no track-file write: this box keeps routing
+        and advertising as a router at low preference. Only the prefix
+        information option lifetimes move, so clients pick the primary's
+        source (standby) or this one (promoted). Idempotent: a mode change
+        sends a full burst, steady state only refreshes.
+        """
+        s = self._settings
+        mode = "promoted" if promoted else "standby"
+        if s.dry_run:
+            if self._last_dry_intent != mode:
+                LOG.info(
+                    "DRY-RUN: would send %s RAs on %s",
+                    mode,
+                    ",".join(s.ra_interfaces),
+                )
+                self._last_dry_intent = mode
+            return
+        if self._last_advertised_mode != mode:
+            await self._burst_prefix_adverts(promoted=promoted)
+            self._last_advertised_mode = mode
+            return
+        # Steady state: refresh the last advertised lifetimes before
+        # clients can age them out. A single burst pass, not the full
+        # multi-burst, keeps the wire quiet while healthy.
+        built = self._prefix_packet(promoted=promoted)
+        if built is None:
+            return
+        _, packet = built
+        for interface in s.ra_interfaces:
+            for source in link_locals_for_interface(interface):
+                try:
+                    send_ra_packet(packet, interface, source)
+                except OSError as exc:
+                    LOG.error(
+                        "Failed to refresh %s RA on %s from %s: %s",
+                        mode,
+                        interface,
+                        source,
+                        exc,
+                    )

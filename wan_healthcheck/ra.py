@@ -26,6 +26,30 @@ DEPRECATION_BURSTS: Final[int] = 3
 DEPRECATION_BURST_GAP_S: Final[float] = 1.0
 
 
+# Promotion: while the primary's WAN is down, the backup makes its own ISP
+# prefix preferred again so clients source from an address whose uplink is
+# alive. 300s keeps ndp -p visibly distinct from both 0 (standby) and the
+# ~1800s networkd would advertise, without pinning clients to it for long
+# after demotion.
+PROMOTION_VALID_LIFETIME: Final[int] = 7200
+PROMOTION_PREFERRED_LIFETIME: Final[int] = 300
+
+
+# Promotion switches sourcing for every client at once, so it goes out as
+# several fast back-to-back RAs rather than the slower deprecation cadence.
+PROMOTION_BURSTS: Final[int] = 5
+PROMOTION_BURST_GAP_S: Final[float] = 0.5
+
+
+# RFC 4191 router-preference values, as raw 2-bit prf field values: scapy
+# defaults prf to High, so every non-zero-lifetime advert must pass one of
+# these explicitly - a standby advert accidentally sent at High would steal
+# the LAN from the primary. Medium (not High) on promotion so the primary's
+# High cleanly reasserts on recovery.
+ROUTER_PREF_MEDIUM: Final[int] = 0
+ROUTER_PREF_LOW: Final[int] = 3
+
+
 def _parse_if_inet6_line(line: str) -> tuple[IPv6Address, int, int, str] | None:
     """One /proc/net/if_inet6 line -> (address, prefixlen, scope, ifname)."""
     fields = line.split()
@@ -100,12 +124,27 @@ def link_locals_for_interface(
 def build_router_advert(
     prefixes: Sequence[IPv6Network],
     valid_lifetime: int = DEPRECATION_VALID_LIFETIME,
+    preferred_lifetime: int = 0,
+    router_lifetime: int = 0,
+    router_preference: int = ROUTER_PREF_MEDIUM,
 ) -> bytes:
-    """Deprecation RA: router lifetime 0, each prefix preferred-lifetime 0.
+    """Router advert carrying prefix lifetimes.
+
+    Defaults are the deprecation RA: router lifetime 0, each prefix
+    preferred-lifetime 0. A standby-mode advert keeps router lifetime 0 but
+    passes ROUTER_PREF_LOW; a promotion passes a nonzero router lifetime and
+    ROUTER_PREF_MEDIUM with the promotion lifetimes.
+
+    scapy defaults prf to High, so router_preference must be passed
+    explicitly for every live advert - silently inheriting High on a
+    standby/preferred-0 packet would steer the LAN at the healthy primary.
 
     Checksum is left zeroed; the kernel fills it for IPPROTO_ICMPV6 raw sockets.
     """
-    packet = ICMPv6ND_RA(routerlifetime=0, cksum=0)
+    # prf=High is scapy's default, not RFC 4191's: the wire encoding puts
+    # 01 (Medium) in the low bits of the flags byte and 10/11 as High/Low,
+    # so the numeric values here are deliberately not 0/1/2.
+    packet = ICMPv6ND_RA(routerlifetime=router_lifetime, prf=router_preference, cksum=0)
     for prefix in prefixes:
         packet = packet / ICMPv6NDOptPrefixInfo(
             prefix=str(prefix.network_address),
@@ -113,7 +152,7 @@ def build_router_advert(
             L=1,
             A=1,
             validlifetime=valid_lifetime,
-            preferredlifetime=0,
+            preferredlifetime=preferred_lifetime,
         )
     return bytes(packet)
 
