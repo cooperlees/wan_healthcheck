@@ -118,6 +118,11 @@ def link_locals_for_interface(
             continue
         if address not in addresses:
             addresses.append(address)
+    # Deterministic order (numerical sort) rather than proc-read order, so
+    # the daemon's source set is stable across reads. On these LANs that
+    # puts the static fe80::3 (from [Network] Address=, the address
+    # networkd itself sends from) first, ahead of the kernel EUI-64 LL.
+    addresses.sort()
     return addresses
 
 
