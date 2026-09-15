@@ -250,14 +250,35 @@ class StandbyActionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(layer.preferredlifetime, 300)
         self.assertEqual(layer.validlifetime, 7200)
 
-    async def test_union_advertised_on_every_interface(self) -> None:
+    async def test_each_interface_carries_only_its_own_prefix(self) -> None:
+        # A second own-ISP /64 on vlan70 (home2's real shape: one SubnetId
+        # per LAN). Each link's packet must carry only its own prefix - a
+        # client hearing an off-link PIO treats it as on-link for this link.
+        self.proc.write_text(
+            "\n".join(
+                [
+                    "2601024185007d210000000000000069 05 40 00 80 vlan69",
+                    "2601024185007d220000000000000069 05 40 00 80 vlan70",
+                    "fe800000000000000000000000000003 05 40 20 80 vlan69",
+                    "fe800000000000000000000000000003 06 40 20 80 vlan70",
+                    "",
+                ]
+            )
+        )
         send = self._patch_net()
         with mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0):
             await self.actions.ensure_standby(promoted=False)
+        by_iface: dict[str, list[str]] = {}
         for call in send.call_args_list:
-            self.assertEqual(
-                self._packet_prefixes(call[0][0]), ["2601:241:8500:7d21::/64"]
+            iface = call[0][1]
+            by_iface.setdefault(iface, []).append(
+                ",".join(self._packet_prefixes(call[0][0]))
             )
+        self.assertEqual(by_iface["vlan69"][0], "2601:241:8500:7d21::/64")
+        self.assertEqual(by_iface["vlan70"][0], "2601:241:8500:7d22::/64")
+        for prefixes in by_iface.values():
+            for entry in prefixes:
+                self.assertEqual(len(entry.split(",")), 1)
 
     async def test_no_prefixes_sends_nothing(self) -> None:
         self.proc.write_text("fe800000000000000000000000000003 05 40 20 80 vlan69\n")

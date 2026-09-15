@@ -104,8 +104,8 @@ def link_locals_for_interface(
     """Link-local addresses on `interface`, excluding /128s (keepalived VIPs).
 
     networkd's RA source is one of the interface's link-locals; rather than
-    guess which, deprecation RAs are sent from each candidate (deprecating a
-    router entry clients never saw is a no-op). The fe80::1/128 VRRP VIP is
+    guess which, RAs are sent from each candidate (a router entry clients
+    never saw is a harmless no-op entry). The fe80::1/128 VRRP VIP is
     excluded: post-failover it belongs to the backup router and stays live.
     """
     addresses: list[IPv6Address] = []
@@ -119,9 +119,7 @@ def link_locals_for_interface(
         if address not in addresses:
             addresses.append(address)
     # Deterministic order (numerical sort) rather than proc-read order, so
-    # the daemon's source set is stable across reads. On these LANs that
-    # puts the static fe80::3 (from [Network] Address=, the address
-    # networkd itself sends from) first, ahead of the kernel EUI-64 LL.
+    # the daemon's source set is stable across reads and captures.
     addresses.sort()
     return addresses
 
