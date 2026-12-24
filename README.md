@@ -404,7 +404,7 @@ few bad polls but only stands down after `--rise` consecutive healthy ones
 An unreachable peer damps back toward standby rather than holding promotion
 forever. The standby's own WAN going down takes the normal failover path
 instead (stop advertising, deprecate, drop VRRP) - a dead WAN is drained,
-never promoted.
+never promoted. When it recovers, that is undone before standby resumes.
 
 This needs networkd to *not* advertise the same prefixes itself: set
 `Announce=no` on the backup's `[DHCPPrefixDelegation]` sections, or

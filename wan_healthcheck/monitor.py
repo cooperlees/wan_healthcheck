@@ -156,6 +156,10 @@ class Monitor:
             self.state.prefix_mode = mode
             self._last_advertise = 0.0
         if now - self._last_advertise >= self.settings.advertise_interval_s:
+            # Undo a finished failover first (no-op otherwise). On the advert
+            # cadence rather than every tick, but tick() zeroes the timer
+            # during a failover, so recovery is immediate.
+            await self.actions.ensure_fallback()
             self._last_advertise = now
             await self.actions.ensure_standby(promoted=promoted)
 
@@ -192,6 +196,7 @@ class Monitor:
         self.metrics.last_state_change.set(self.state.state_since)
         self._maybe_heartbeat(results, time.time())
         if self.state.failed_over:
+            self._last_advertise = 0.0
             await self.actions.ensure_failover()
         elif self.settings.standby_deprecate:
             await self._apply_standby(time.time())

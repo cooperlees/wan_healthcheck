@@ -116,6 +116,10 @@ No test needs root, real sockets, `ping`, or a live networkd.
   lifetime 0 in standby withdraws a router networkd is still advertising: every
   LAN client dropped and re-learned the default route on each 30s refresh
   (measured 2026-12-24). Low preference is what keeps standby from winning.
+- **The standby path runs `ensure_fallback` before `ensure_standby`.** Without
+  it a standby router that failed over and recovered reported healthy while its
+  drop-ins and lowered VRRP priority stayed in place until a manual `fallback`
+  or a reboot.
 - **`write_track_file` compares stripped, not byte-exact.** systemd-tmpfiles
   seeds the file as a bare `0` with no trailing newline; an exact comparison
   rewrites it on the first armed tick and bumps the mtime `state_since()`

@@ -208,6 +208,30 @@ class StandbyPromotionTest(unittest.IsolatedAsyncioTestCase):
     def _results(ok: bool) -> dict[str, bool]:
         return {t: ok for t in ("1.1.1.1", "8.8.8.8", "2606::1", "2001::8")}
 
+    async def test_own_wan_recovery_undoes_the_failover(self) -> None:
+        # Regression: the standby branch never called ensure_fallback, so
+        # drop-ins and the track file outlived the outage.
+        monitor = self._monitor()
+        calls = mock.MagicMock()
+        calls.attach_mock(monitor.actions.ensure_failover, "failover")
+        calls.attach_mock(monitor.actions.ensure_fallback, "fallback")
+        calls.attach_mock(monitor.actions.ensure_standby, "standby")
+        with mock.patch.object(
+            monitor_mod, "api_request", new=mock.AsyncMock(return_value={})
+        ):
+            for ok in (True, False, False):  # fall=2
+                await monitor.tick(self._results(ok))
+            self.assertTrue(monitor.state.failed_over)
+            calls.reset_mock()
+            for _ in range(3):  # rise=3
+                await monitor.tick(self._results(True))
+        self.assertFalse(monitor.state.failed_over)
+        # On the very tick it recovers, and undo comes before standby.
+        self.assertEqual(
+            [c[0] for c in calls.mock_calls],
+            ["failover", "failover", "fallback", "standby"],
+        )
+
     async def test_healthy_peer_means_standby(self) -> None:
         monitor = self._monitor()
         with mock.patch.object(
@@ -300,7 +324,8 @@ class StandbyPromotionTest(unittest.IsolatedAsyncioTestCase):
         ):
             await monitor.tick(self._results(True))
         monitor.actions.ensure_standby.assert_awaited_once_with(promoted=False)
-        monitor.actions.ensure_fallback.assert_not_awaited()
+        # Clears any failover a previous run left behind.
+        monitor.actions.ensure_fallback.assert_awaited_once_with()
 
     async def test_advertise_cadence(self) -> None:
         monitor = self._monitor()

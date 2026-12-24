@@ -17,7 +17,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wan-healthcheck"
-version = "2026.12.24.0"
+version = "2026.12.24.1"
 description = "Fail a LAN over to a backup router when the WAN degrades but stays up"
 readme = "README.md"
 requires-python = ">=3.12"

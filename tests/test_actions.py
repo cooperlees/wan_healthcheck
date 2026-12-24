@@ -29,6 +29,14 @@ class ActionsDryRunTest(unittest.IsolatedAsyncioTestCase):
             dropin.assert_not_called()
             self.assertFalse(track.exists())
 
+    async def test_dry_run_standby_does_not_log_every_pass(self) -> None:
+        actions = Actions(make_settings(dry_run=True))
+        with self.assertLogs(actions_mod.LOG, level="INFO") as logs:
+            for _ in range(3):
+                await actions.ensure_fallback()
+                await actions.ensure_standby(promoted=False)
+        self.assertEqual(len(logs.records), 2)
+
     async def test_dry_run_logs_only_on_intent_change(self) -> None:
         settings = make_settings(dry_run=True)
         actions = Actions(settings)
@@ -143,6 +151,21 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(path.exists())
         # Removing the file is inert until networkd re-reads it.
         apply_nd.assert_called_once_with(("vlan69", "vlan70", "br-k8"))
+        self.assertEqual(self.track.read_text(), "0\n")
+
+    async def test_fallback_retries_if_networkd_fails(self) -> None:
+        for path in self.dropins.values():
+            path.write_text(DROPIN_BODY)
+        with mock.patch.object(
+            actions_mod, "apply_networkd", side_effect=NetworkdError("denied")
+        ):
+            with self.assertRaises(NetworkdError):
+                await self.actions.ensure_fallback()
+        for path in self.dropins.values():
+            self.assertTrue(path.exists())
+        with mock.patch.object(actions_mod, "apply_networkd") as apply_nd:
+            await self.actions.ensure_fallback()
+        apply_nd.assert_called_once()
         self.assertEqual(self.track.read_text(), "0\n")
 
     async def test_fallback_nothing_present(self) -> None:

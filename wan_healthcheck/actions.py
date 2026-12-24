@@ -195,6 +195,9 @@ class Actions:
 
     async def ensure_failover(self) -> None:
         s = self._settings
+        # Whatever standby/promotion RAs said before is void once this box is
+        # drained, so recovery must start with a full burst.
+        self._last_advertised_mode = None
         if s.dry_run:
             if self._last_dry_intent != "failover":
                 LOG.warning(
@@ -242,7 +245,14 @@ class Actions:
         if present:
             for path in present:
                 path.unlink()
-            apply_networkd(s.ra_interfaces)
+            try:
+                apply_networkd(s.ra_interfaces)
+            except NetworkdError:
+                # Put them back, or the next pass sees nothing present and
+                # never retries - leaving networkd silent for good.
+                for path in present:
+                    path.write_text(DROPIN_BODY)
+                raise
             LOG.warning("Resumed RAs on %s", ",".join(s.ra_interfaces))
         if write_track_file(s.track_file, 0):
             LOG.warning(
@@ -252,7 +262,8 @@ class Actions:
     async def ensure_standby(self, *, promoted: bool) -> None:
         """Keep own prefixes deprecated (or promoted) while staying a peer.
 
-        No networkd drop-ins, no track-file write: this box keeps routing
+        No networkd drop-ins, no track-file write (the monitor runs
+        ensure_fallback first for those): this box keeps routing
         and advertising as a router at low preference. Only the prefix
         information option lifetimes move, so clients pick the primary's
         source (standby) or this one (promoted). Idempotent: a mode change
@@ -261,13 +272,15 @@ class Actions:
         s = self._settings
         mode: AdvertMode = "promoted" if promoted else "standby"
         if s.dry_run:
-            if self._last_dry_intent != mode:
+            # Not _last_dry_intent: ensure_fallback runs in the same pass and
+            # the two would log over each other forever.
+            if self._last_advertised_mode != mode:
                 LOG.info(
                     "DRY-RUN: would send %s RAs on %s",
                     mode,
                     ",".join(s.ra_interfaces),
                 )
-                self._last_dry_intent = mode
+                self._last_advertised_mode = mode
             return
         if self._last_advertised_mode != mode:
             await self._burst_prefix_adverts(mode)
