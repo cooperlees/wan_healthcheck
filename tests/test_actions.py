@@ -226,13 +226,52 @@ class StandbyActionsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(send.call_count, 3)
         packet = send.call_args[0][0]
         parsed = ICMPv6ND_RA(packet)
-        self.assertEqual(parsed.routerlifetime, 0)
+        # Still a router: 0 here would withdraw networkd's own advert.
+        self.assertEqual(parsed.routerlifetime, 30)
         self.assertEqual(parsed.prf, 3)  # Low
         self.assertEqual(self._packet_prefixes(packet), ["2601:241:8500:7d21::/64"])
         # Steady state: one refresh pass, not another burst.
         send.reset_mock()
         await self.actions.ensure_standby(promoted=False)
         self.assertEqual(send.call_count, 1)
+        self.assertEqual(ICMPv6ND_RA(send.call_args[0][0]).routerlifetime, 30)
+
+    async def test_standby_is_a_router_only_from_networkds_source(self) -> None:
+        # A live lifetime from the second link-local would give clients a
+        # duplicate default router for the same box.
+        from scapy.layers.inet6 import ICMPv6ND_RA
+
+        with self.proc.open("a") as proc:
+            proc.write("fe800000000000003a0525fffe3bf420 05 40 20 80 vlan69\n")
+        send = self._patch_net()
+        with mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0):
+            await self.actions.ensure_standby(promoted=False)
+        lifetimes = {
+            str(call[0][2]): ICMPv6ND_RA(call[0][0]).routerlifetime
+            for call in send.call_args_list
+        }
+        self.assertEqual(lifetimes, {"fe80::3": 30, "fe80::3a05:25ff:fe3b:f420": 0})
+
+    async def test_failover_withdraws_the_router(self) -> None:
+        # The same box with a dead WAN: every advert must carry lifetime 0.
+        from scapy.layers.inet6 import ICMPv6ND_RA
+
+        tmpdir = Path(self._dir.name) / "failover-dropins"
+        tmpdir.mkdir()
+        send = self._patch_net()
+        with (
+            mock.patch.object(actions_mod, "DEPRECATION_BURST_GAP_S", 0.0),
+            mock.patch.object(actions_mod, "apply_networkd"),
+            mock.patch.object(
+                actions_mod,
+                "dropin_path",
+                side_effect=lambda iface, root: tmpdir / f"{iface}.conf",
+            ),
+        ):
+            await self.actions.ensure_failover()
+        self.assertEqual(send.call_count, 3)
+        for call in send.call_args_list:
+            self.assertEqual(ICMPv6ND_RA(call[0][0]).routerlifetime, 0)
 
     async def test_promotion_burst_prefers_prefix(self) -> None:
         from scapy.layers.inet6 import ICMPv6NDOptPrefixInfo, ICMPv6ND_RA

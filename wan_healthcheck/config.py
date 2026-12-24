@@ -28,10 +28,9 @@ class Settings:
     # deprecates the peer's healthy prefix across the whole LAN.
     deprecate_within: tuple[IPv6Network, ...]
     # Standby deprecation: while healthy, keep advertising the own-ISP
-    # prefixes with preferred lifetime 0 (router lifetime stays 0 - the
-    # daemon's packets never make this box a router, they only carry prefix
-    # information), so clients prefer the primary's WAN and only source
-    # from this prefix when promoted. Off by default; the primary has no
+    # prefixes with preferred lifetime 0, so clients prefer the primary's WAN
+    # and only source from this prefix when promoted. The box stays a
+    # Low-preference router. Off by default; the primary has no
     # reason to deprecate a prefix nothing should avoid.
     standby_deprecate: bool
     # Backup-promotion watch: poll this peer's /api/v1/status every tick

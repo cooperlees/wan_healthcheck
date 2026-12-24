@@ -50,6 +50,14 @@ ROUTER_PREF_MEDIUM: Final[int] = 0
 ROUTER_PREF_LOW: Final[int] = 3
 
 
+# Router lifetime for adverts from a box that is still a router (standby and
+# promoted). A lifetime-0 advert from networkd's own source address withdraws
+# the box: clients delete the default route until networkd's next scheduled
+# advert puts it back, and that repeats on every refresh. Same value as the
+# RouterLifetimeSec=30 the README recommends for networkd.
+LIVE_ROUTER_LIFETIME: Final[int] = 30
+
+
 def _parse_if_inet6_line(line: str) -> tuple[IPv6Address, int, int, str] | None:
     """One /proc/net/if_inet6 line -> (address, prefixlen, scope, ifname)."""
     fields = line.split()
@@ -133,9 +141,10 @@ def build_router_advert(
 ) -> bytes:
     """Router advert carrying prefix lifetimes.
 
-    Defaults are the deprecation RA: router lifetime 0, each prefix
-    preferred-lifetime 0. A standby-mode advert keeps router lifetime 0 but
-    passes ROUTER_PREF_LOW; a promotion passes a nonzero router lifetime and
+    Defaults are the failover deprecation RA: router lifetime 0 (this box is
+    no longer a router), each prefix preferred-lifetime 0. A standby advert
+    passes LIVE_ROUTER_LIFETIME and ROUTER_PREF_LOW, so the box stays a
+    last-choice router; a promotion passes LIVE_ROUTER_LIFETIME and
     ROUTER_PREF_MEDIUM with the promotion lifetimes.
 
     scapy defaults prf to High, so router_preference must be passed

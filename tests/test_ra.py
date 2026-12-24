@@ -48,14 +48,16 @@ class RouterAdvertTest(unittest.TestCase):
             layer = layer.payload.getlayer(ICMPv6NDOptPrefixInfo)
         self.assertEqual(seen, self.PREFIXES)
 
-    def test_standby_advert_is_low_and_not_a_router(self) -> None:
-        # Standby must never win a default-router election: lifetime 0 and
-        # an explicit Low preference (scapy would otherwise default High).
+    def test_standby_advert_is_a_low_preference_router(self) -> None:
+        # Standby must never win a default-router election: an explicit Low
+        # preference (scapy would otherwise default High).
         packet = build_router_advert(
-            self.PREFIXES, router_preference=ra.ROUTER_PREF_LOW
+            self.PREFIXES,
+            router_lifetime=ra.LIVE_ROUTER_LIFETIME,
+            router_preference=ra.ROUTER_PREF_LOW,
         )
         parsed = ICMPv6ND_RA(packet)
-        self.assertEqual(parsed.routerlifetime, 0)
+        self.assertEqual(parsed.routerlifetime, 30)
         self.assertEqual(parsed.prf, ra.ROUTER_PREF_LOW)
         # Raw flags byte: M/O/H/P clear, prf Low (0x18) in bits 3-4.
         self.assertEqual(packet[5] & 0xC7, 0)

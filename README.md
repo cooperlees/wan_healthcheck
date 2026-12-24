@@ -388,8 +388,9 @@ but this makes the mistake impossible to express regardless.
 On a dual-WAN LAN where one uplink should win (fiber over coax, say), the
 backup-path router passes `--standby-deprecate --deprecate-within <its own
 ISP aggregate>`: while its own WAN is healthy it keeps sending RAs that
-carry its prefixes at preferred lifetime 0 (router lifetime stays 0, so the
-packets never make it anyone's default router). Clients then prefer the
+carry its prefixes at preferred lifetime 0. They keep a 30s router lifetime at
+Low preference, matching networkd's own adverts: router lifetime 0 would tell
+clients to delete the backup's default route on every refresh. Clients then prefer the
 primary's prefix for new connections per RFC 6724 rule 3, but keep the
 backup prefix usable for established flows and for return traffic.
 
@@ -505,8 +506,8 @@ two lists in sync.
   routers share a LAN segment. `--standby-deprecate` only steers source
   selection while the WAN is healthy; a dead standby WAN still takes the
   normal failover path.
-- A failover cannot deprecate a prefix while remaining a router:
-  `build_router_advert()` always sends `routerlifetime=0`. So "my WAN is dead,
+- A failover cannot deprecate a prefix while remaining a router: failover RAs
+  always carry router lifetime 0 (only standby ones keep it live). So "my WAN is dead,
   stop using my prefix" and "I am no longer a default router" cannot be
   expressed separately.
 
