@@ -27,8 +27,9 @@ from .ra import (
     prefixes_for_interface,
     send_ra_packet,
 )
+from .state import PrefixMode
 
-AdvertMode = Literal["failover", "standby", "promoted"]
+type AdvertMode = Literal["failover"] | PrefixMode
 
 ADVERT_KIND: Final[dict[AdvertMode, str]] = {
     "failover": "failover-deprecation",

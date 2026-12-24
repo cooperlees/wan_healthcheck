@@ -21,7 +21,7 @@ class PeerGateTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _results(ok: bool) -> dict[str, bool]:
-        return {t: ok for t in ("1.1.1.1", "8.8.8.8", "2606::1", "2001::8")}
+        return dict.fromkeys(("1.1.1.1", "8.8.8.8", "2606::1", "2001::8"), ok)
 
     def test_no_peer_configured_is_transparent(self) -> None:
         state = HealthState(healthy=False)
@@ -122,7 +122,7 @@ class MonitorTickTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _results(ok: bool) -> dict[str, bool]:
-        return {t: ok for t in ("1.1.1.1", "8.8.8.8", "2606::1", "2001::8")}
+        return dict.fromkeys(("1.1.1.1", "8.8.8.8", "2606::1", "2001::8"), ok)
 
     async def test_fall_then_rise(self) -> None:
         get = self.metrics.registry.get_sample_value
@@ -206,7 +206,7 @@ class StandbyPromotionTest(unittest.IsolatedAsyncioTestCase):
 
     @staticmethod
     def _results(ok: bool) -> dict[str, bool]:
-        return {t: ok for t in ("1.1.1.1", "8.8.8.8", "2606::1", "2001::8")}
+        return dict.fromkeys(("1.1.1.1", "8.8.8.8", "2606::1", "2001::8"), ok)
 
     async def test_own_wan_recovery_undoes_the_failover(self) -> None:
         # Regression: the standby branch never called ensure_fallback, so

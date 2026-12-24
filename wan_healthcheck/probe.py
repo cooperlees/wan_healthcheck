@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from ipaddress import ip_address
 
 from .config import Settings
-from .log import LOG
 
 
 async def probe_target(interface: str, target: str) -> bool:
@@ -32,7 +31,8 @@ async def probe_target(interface: str, target: str) -> bool:
         stderr=asyncio.subprocess.DEVNULL,
     )
     try:
-        returncode = await asyncio.wait_for(process.wait(), timeout=15.0)
+        async with asyncio.timeout(15.0):
+            returncode = await process.wait()
     except TimeoutError:
         process.kill()
         await process.wait()

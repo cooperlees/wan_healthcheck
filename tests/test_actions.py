@@ -156,11 +156,13 @@ class ActionsTest(unittest.IsolatedAsyncioTestCase):
     async def test_fallback_retries_if_networkd_fails(self) -> None:
         for path in self.dropins.values():
             path.write_text(DROPIN_BODY)
-        with mock.patch.object(
-            actions_mod, "apply_networkd", side_effect=NetworkdError("denied")
+        with (
+            mock.patch.object(
+                actions_mod, "apply_networkd", side_effect=NetworkdError("denied")
+            ),
+            self.assertRaises(NetworkdError),
         ):
-            with self.assertRaises(NetworkdError):
-                await self.actions.ensure_fallback()
+            await self.actions.ensure_fallback()
         for path in self.dropins.values():
             self.assertTrue(path.exists())
         with mock.patch.object(actions_mod, "apply_networkd") as apply_nd:

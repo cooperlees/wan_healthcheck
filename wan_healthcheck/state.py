@@ -3,12 +3,15 @@
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from .probe import family_failing_pct, family_results, group_by_family
 
+# What standby RAs currently say about this router's own prefixes.
+type PrefixMode = Literal["standby", "promoted"]
 
-@dataclass
+
+@dataclass(slots=True)
 class HealthState:
     healthy: bool = True
     forced_failover: bool = False
@@ -32,7 +35,7 @@ class HealthState:
     consecutive_peer_failed_over: int = 0
     consecutive_peer_not_failed_over: int = 0
     # Last prefix-advert mode applied on the wire by ensure_standby.
-    prefix_mode: str = "standby"
+    prefix_mode: PrefixMode = "standby"
 
     @property
     def failed_over(self) -> bool:

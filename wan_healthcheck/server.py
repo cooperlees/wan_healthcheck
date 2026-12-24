@@ -19,7 +19,7 @@ class ApiError(RuntimeError):
     pass
 
 
-def make_app(monitor: "Monitor") -> web.Application:
+def make_app(monitor: Monitor) -> web.Application:
     async def metrics_handler(request: web.Request) -> web.Response:
         return web.Response(
             body=generate_latest(monitor.metrics.registry),
@@ -76,13 +76,13 @@ async def api_request(
     """
     root = base if base is not None else settings.api_url
     try:
-        async with ClientSession(timeout=ClientTimeout(total=3)) as session:
-            async with session.request(method, f"{root}{path}") as response:
-                if response.status != 200:
-                    raise ApiError(
-                        f"daemon API returned HTTP {response.status} for {path}"
-                    )
-                body: dict[str, Any] = await response.json()
-                return body
+        async with (
+            ClientSession(timeout=ClientTimeout(total=3)) as session,
+            session.request(method, f"{root}{path}") as response,
+        ):
+            if response.status != 200:
+                raise ApiError(f"daemon API returned HTTP {response.status} for {path}")
+            body: dict[str, Any] = await response.json()
+            return body
     except ClientError, OSError:
         return None

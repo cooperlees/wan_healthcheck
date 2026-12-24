@@ -3,7 +3,7 @@
 import logging
 import sys
 from datetime import datetime
-from typing import Final
+from typing import Final, override
 
 from mypy_extensions import mypyc_attr
 
@@ -22,6 +22,7 @@ class GlogFormatter(logging.Formatter):
         "CRITICAL": "F",
     }
 
+    @override
     def format(self, record: logging.LogRecord) -> str:
         level = self._LEVELS.get(record.levelname, "I")
         when = datetime.fromtimestamp(record.created)

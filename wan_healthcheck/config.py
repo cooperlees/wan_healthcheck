@@ -8,7 +8,7 @@ from typing import Final
 DEFAULT_DROPIN_ROOT: Final[Path] = Path("/run/systemd/network")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class Settings:
     """All tunables; populated from the click group options."""
 

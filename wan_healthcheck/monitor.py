@@ -9,7 +9,7 @@ from .log import LOG
 from .metrics import Metrics
 from .probe import family_failing_pct, group_by_family, probe_round, round_verdict
 from .server import api_request
-from .state import HealthState
+from .state import HealthState, PrefixMode
 
 
 class Monitor:
@@ -45,14 +45,12 @@ class Monitor:
         )
         peer = ""
         if self.settings.peer_url:
-            peer = " peer={}".format(
-                "healthy" if self.state.peer_healthy else "UNHEALTHY"
-            )
+            peer = f" peer={'healthy' if self.state.peer_healthy else 'UNHEALTHY'}"
         standby = ""
         if self.settings.standby_deprecate:
-            standby = " prefix_mode={}".format(self.state.prefix_mode)
+            standby = f" prefix_mode={self.state.prefix_mode}"
             if self.settings.promote_on_peer_failover_url:
-                standby += " peer_failed_over={}".format(self.state.peer_failed_over)
+                standby += f" peer_failed_over={self.state.peer_failed_over}"
         LOG.info(
             "heartbeat: %s %s (%s) ok_streak=%d fail_streak=%d %s%s%s",
             self.settings.interface or "WAN",
@@ -145,7 +143,7 @@ class Monitor:
         lives in Actions.
         """
         promoted = self.state.peer_failed_over
-        mode = "promoted" if promoted else "standby"
+        mode: PrefixMode = "promoted" if promoted else "standby"
         if self.state.prefix_mode != mode:
             LOG.warning(
                 "Prefix mode -> %s (%s own prefixes on %s)",

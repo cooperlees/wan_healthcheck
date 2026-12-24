@@ -1,7 +1,5 @@
 """Prometheus metrics."""
 
-import time
-
 from prometheus_client import CollectorRegistry, Counter, Gauge
 
 from .probe import family_failing_pct, family_name, family_results, group_by_family

@@ -4,10 +4,10 @@ import asyncio
 import json
 import signal
 import sys
-from ipaddress import IPv6Network
 import time
+from contextlib import suppress
+from ipaddress import IPv6Network
 from pathlib import Path
-from typing import Any
 
 import click
 from aiohttp import web
@@ -74,10 +74,9 @@ async def run_monitor(settings: Settings) -> int:
                 LOG.error("Monitor tick failed: %s", exc)
             elapsed = time.monotonic() - started
             delay = max(0.0, settings.interval_s - elapsed)
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=delay)
-            except TimeoutError:
-                pass
+            with suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await stop.wait()
     finally:
         await runner.cleanup()
     # Deliberately leave drop-ins + track file untouched on shutdown: stopping
