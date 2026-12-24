@@ -17,10 +17,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wan-healthcheck"
-version = "2026.12.24.1"
+version = "2026.12.24.2"
 description = "Fail a LAN over to a backup router when the WAN degrades but stays up"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 license = "MIT"
 authors = [{name = "Cooper Ry Lees", email = "me@cooperlees.com"}]
 keywords = ["networking", "keepalived", "vrrp", "ipv6", "failover", "systemd-networkd"]
@@ -29,8 +29,6 @@ classifiers = [
     "Environment :: No Input/Output (Daemon)",
     "Intended Audience :: System Administrators",
     "Operating System :: POSIX :: Linux",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
     "Topic :: System :: Networking :: Monitoring",
 ]
@@ -65,7 +63,7 @@ packages = ["wan_healthcheck"]
 [tool.black]
 # Pinned so black does not infer a newer target than requires-python and warn
 # that the running interpreter cannot verify its own output.
-target-version = ["py312"]
+target-version = ["py314"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

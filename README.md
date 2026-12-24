@@ -463,6 +463,8 @@ input to the gate, not an incident, and unscoped aggregates false-fire.
 
 ## Install
 
+Needs Python 3.14 or newer.
+
 ```bash
 python3 -m venv /usr/local/venvs/wan_healthcheck
 /usr/local/venvs/wan_healthcheck/bin/pip install \
@@ -476,13 +478,12 @@ otherwise.
 ## Development
 
 ```bash
-python3 -m venv /tmp/whc && /tmp/whc/bin/pip install . mypy
-/tmp/whc/bin/mypy --strict wan_healthcheck.py
-/tmp/whc/bin/python -m unittest discover -s . -p 'test_*.py' -v
+git config core.hooksPath hooks   # once per clone: also run on every push
+hooks/pre-push                    # black, mypy --strict and the tests
 ```
 
-No test needs root, real sockets, ping, or a live networkd. Re-run
-`pip install .` after editing — the venv holds an installed copy.
+The hook needs [uv](https://docs.astral.sh/uv/) and builds a fresh Python 3.14
+venv each run. No test needs root, real sockets, ping, or a live networkd.
 
 To reproduce the compiled build:
 

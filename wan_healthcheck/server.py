@@ -84,5 +84,5 @@ async def api_request(
                     )
                 body: dict[str, Any] = await response.json()
                 return body
-    except (ClientError, OSError):
+    except ClientError, OSError:
         return None
