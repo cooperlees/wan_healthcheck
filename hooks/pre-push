@@ -24,9 +24,9 @@
 
 set -euo pipefail
 
-# Newest Python in the CI matrix (.github/workflows/ci.yml). uv downloads it
-# if the system does not have it.
-PYTHON_VERSION="3.13"
+# Same Python as CI (.github/workflows/ci.yml) and the routers that run the
+# daemon. uv downloads it if the system does not have it.
+PYTHON_VERSION="3.14"
 
 if ! command -v uv >/dev/null 2>&1; then
     cat >&2 <<'MSG'

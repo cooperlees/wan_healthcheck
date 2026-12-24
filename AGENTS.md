@@ -36,7 +36,7 @@ does `from .ra import send_ra_packet`, so a test must patch
 ## Checks
 
 ```bash
-uv venv --clear --python 3.13 /tmp/whc   # --clear: always start fresh
+uv venv --clear --python 3.14 /tmp/whc   # --clear: always start fresh
 uv pip install --python /tmp/whc/bin/python -e '.[dev]'
 /tmp/whc/bin/black wan_healthcheck/ tests/
 /tmp/whc/bin/mypy --strict wan_healthcheck/
@@ -53,7 +53,7 @@ git config core.hooksPath hooks
 ```
 
 `hooks/pre-push` runs the same three commands and refuses the push on failure.
-It builds a throwaway py3.13 venv with `uv` on every run and deletes it after,
+It builds a throwaway py3.14 venv with `uv` on every run and deletes it after,
 so old tool versions or leftover packages cannot pass what CI fails. Do not
 point it at a long-lived venv. It refuses — rather than skipping — when `uv` is
 missing, on the grounds that a hook which passes without checking is worse than
@@ -63,9 +63,11 @@ checks above were documented here and simply not read.
 
 There is a fourth CI job not covered by the three commands — a clean
 `WAN_HEALTHCHECK_MYPYC=1 pip install .` compiled build, which catches a runtime
-dependency missing from `[build-system] requires`. The matrix also runs
-py3.12 **and** py3.13. Neither is in the hook (both are slow); if you touch
-dependencies or add a stdlib import, run the mypyc job by hand.
+dependency missing from `[build-system] requires`. It is slow, so it is not in
+the hook; if you touch dependencies or add a stdlib import, run it by hand.
+
+Everything runs on py3.14 only, because that is what the routers run. When they
+move, bump `ci.yml` and `hooks/pre-push` together.
 
 The tests are plain `unittest`, so `python -m unittest discover -s tests -t .`
 works too; pytest is just a nicer runner. `pytest-xdist` is a dev dependency

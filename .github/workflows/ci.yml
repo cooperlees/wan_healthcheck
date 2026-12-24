@@ -9,18 +9,15 @@ on:
 
 jobs:
   test:
-    name: black + mypy + tests (py${{ matrix.python-version }})
+    name: black + mypy + tests (py3.14)
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          # The only version deployed. Keep in step with hooks/pre-push.
+          python-version: "3.14"
 
       # Pure-Python install. The mypyc build is exercised separately below,
       # since it is slower and only some deployments use it.
@@ -47,7 +44,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: "3.14"
 
       # Built from clean: a stale .mypy_cache hides real failures here. mypyc
       # type checks inside pip's isolated build env, where only
