@@ -36,7 +36,8 @@ does `from .ra import send_ra_packet`, so a test must patch
 ## Checks
 
 ```bash
-python3 -m venv /tmp/whc && /tmp/whc/bin/pip install -e '.[dev]'
+uv venv --clear --python 3.13 /tmp/whc   # --clear: always start fresh
+uv pip install --python /tmp/whc/bin/python -e '.[dev]'
 /tmp/whc/bin/black wan_healthcheck/ tests/
 /tmp/whc/bin/mypy --strict wan_healthcheck/
 /tmp/whc/bin/pytest
@@ -52,9 +53,11 @@ git config core.hooksPath hooks
 ```
 
 `hooks/pre-push` runs the same three commands and refuses the push on failure.
-It also refuses — rather than skipping — when the tools are not installed, on
-the grounds that a hook which passes without checking is worse than no hook.
-If they are not on `PATH`, point it at a venv: `WHC_VENV=/tmp/whc git push`.
+It builds a throwaway py3.13 venv with `uv` on every run and deletes it after,
+so old tool versions or leftover packages cannot pass what CI fails. Do not
+point it at a long-lived venv. It refuses — rather than skipping — when `uv` is
+missing, on the grounds that a hook which passes without checking is worse than
+no hook.
 Added 2026-08-27 after a push landed a black-formatting failure in CI: the
 checks above were documented here and simply not read.
 

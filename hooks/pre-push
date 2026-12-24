@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Run exactly what CI runs, so a red commit cannot leave this clone.
+# Run CI's black, mypy and pytest checks, so a red commit cannot leave this
+# clone.
 #
 # Enable once per clone:
 #
@@ -10,50 +11,49 @@
 # core.hooksPath points at it - that way it ships with the repo instead of
 # being something each clone has to be told about twice.
 #
-# This deliberately FAILS when the tools are missing rather than skipping.
-# A hook that passes without checking is worse than no hook: it manufactures
-# confidence. If the dev tools are not on PATH, point at a venv:
+# Every run builds a throwaway venv with uv and deletes it afterwards, as CI
+# does. A long-lived venv drifts: it keeps old tool versions and packages that
+# pyproject.toml no longer lists, and then passes what CI fails. uv's download
+# cache keeps this to seconds.
 #
-#     WHC_VENV=/tmp/whc git push
+# This deliberately FAILS when uv is missing or the install breaks, rather
+# than skipping. A hook that passes without checking is worse than no hook: it
+# manufactures confidence.
 #
 # Escape hatch, when you mean it: git push --no-verify
 
 set -euo pipefail
 
-BIN=""
-if [ -n "${WHC_VENV:-}" ]; then
-    BIN="${WHC_VENV}/bin/"
-elif [ -n "${VIRTUAL_ENV:-}" ]; then
-    BIN="${VIRTUAL_ENV}/bin/"
-fi
+# Newest Python in the CI matrix (.github/workflows/ci.yml). uv downloads it
+# if the system does not have it.
+PYTHON_VERSION="3.13"
 
-missing=()
-for tool in black mypy pytest; do
-    command -v "${BIN}${tool}" >/dev/null 2>&1 || missing+=("${tool}")
-done
-
-if [ ${#missing[@]} -gt 0 ]; then
-    cat >&2 <<EOF
-pre-push: refusing to push - cannot run the CI checks.
-          missing: ${missing[*]}
-
-Not skipping them: a hook that passes without checking is worse than no hook.
-Set up the dev environment (see CLAUDE.md, "## Checks"):
-
-    python3 -m venv /tmp/whc && /tmp/whc/bin/pip install -e '.[dev]'
-    WHC_VENV=/tmp/whc git push
-
-EOF
+if ! command -v uv >/dev/null 2>&1; then
+    cat >&2 <<'MSG'
+pre-push: refusing to push - uv is not on PATH, cannot run the CI checks.
+          Install it: https://docs.astral.sh/uv/getting-started/installation/
+MSG
     exit 1
 fi
 
-echo "pre-push: black --check"
-"${BIN}black" --check wan_healthcheck/ tests/
+cd "$(git rev-parse --show-toplevel)"
 
+TMP="$(mktemp -d -t whc-pre-push.XXXXXXXX)"
+trap 'rm -rf "${TMP}"' EXIT
+BIN="${TMP}/venv/bin"
+
+echo "pre-push: fresh py${PYTHON_VERSION} venv"
+uv venv --quiet --no-project --python "${PYTHON_VERSION}" "${TMP}/venv"
+uv pip install --quiet --python "${BIN}/python" -e '.[dev]'
+
+echo "pre-push: black --check"
+"${BIN}/black" --check wan_healthcheck/ tests/
+
+# The cache goes in the temp dir too: a stale .mypy_cache hides failures.
 echo "pre-push: mypy --strict"
-"${BIN}mypy" --strict wan_healthcheck/
+"${BIN}/mypy" --strict --cache-dir "${TMP}/mypy_cache" wan_healthcheck/
 
 echo "pre-push: pytest"
-"${BIN}pytest" -q
+"${BIN}/pytest" -q
 
 echo "pre-push: CI checks passed"
